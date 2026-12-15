@@ -12,6 +12,7 @@ from .issues import (
     load,
     mark_fixed,
     open_problems,
+    screen_of,
     scrub,
     typed_in,
 )
@@ -69,18 +70,20 @@ def _task(run: str, t: float | None) -> list[str]:
 
 
 def _show(rows: list[dict[str, Any]], pid: str, as_json: bool) -> int:
+    path = default_path()
     found = next((p for p in open_problems(rows) if p["id"] == pid), None)
     if found is None:
         print(f"no open problem {pid}", file=sys.stderr)
         return 1
-    shown = [{**{k: o.get(k) for k in ("at", "kind", "why", "asked", "run")}, "steps": _task(o["run"], o.get("t")) if o.get("run") else []}
+    shown = [{**{k: o.get(k) for k in ("at", "kind", "why", "asked", "run")}, "screen": screen_of(path, o),
+              "steps": _task(o["run"], o["t"] if isinstance(o.get("t"), (int, float)) else None) if o.get("run") and isinstance(o["run"], str) else []}
              for o in found["occurrences"]]
     if as_json:
         print(json.dumps({**{k: v for k, v in found.items() if k != "occurrences"}, "occurrences": shown}))
         return 0
     print(f"{pid}  {found['kind']}  {found['app']}  x{found['count']}: {found['why']}")
     for o in shown:
-        print(f"\n{o['at']}  asked: {o['asked']}\n  run: {o['run']}", *o["steps"], sep="\n")
+        print(f"\n{o['at']}  asked: {o['asked']}\n  run: {o['run']}\n  screen: {o['screen'] or '-'}", *o["steps"], sep="\n")
     return 0
 
 

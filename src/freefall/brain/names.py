@@ -21,7 +21,13 @@ from ..commands import (
     element_role,
     quote,
 )
-from ..elements import ACTIONABLE, ElementStore, ElementTable
+from ..elements import (
+    ACTIONABLE,
+    PROMPT_VALUE_CHARS,
+    ElementStore,
+    ElementTable,
+    cut_text,
+)
 
 _QUOTED = r'("(?:[^"\\]|\\.)+")'  # the grammar of commands.py: escapes are read by _unquote
 _PRESS = re.compile(rf"(press|focus)\s+(?:([A-Za-z]+)\s+)?{_QUOTED}")
@@ -80,7 +86,7 @@ def named_command(verb: str, rest: str, line: str, index: int) -> Parsed | None:
 
 
 def _bare(text: str) -> str:
-    return (_COUNT.sub("", text) or text).casefold()
+    return (_COUNT.sub("", text) or text).strip().casefold()
 
 
 def _goes_on(rest: str, role: str) -> bool:
@@ -99,7 +105,12 @@ def fits(n: Named, table: ElementTable) -> list[int]:
         own = {k: (_bare(element_name(el)), el) for k, el in els.items()
                if (el.get("read") is True) == read and (read and n.verb == "press" or not read and el.get("role") in ACTIONABLE)}
         # An equal name, even disabled, blocks the "starts with" fallback; a read word is a line, so only its whole name fits.
-        return [k for k, (s, _) in own.items() if s == want] or [
+        cuts = {k: cut_text(element_name(el), PROMPT_VALUE_CHARS) for k, (_, el) in own.items()
+                if len(element_name(el)) > PROMPT_VALUE_CHARS}
+        # A long name equals what the list showed of it (`cut_text`): the same text is the same name, so a short name
+        # that reads the same is a second answer. Claude may drop the `…`: that only counts when nothing else is equal.
+        equal = [k for k, (s, _) in own.items() if s == want or (k in cuts and _bare(cuts[k]) == want)]
+        return equal or [k for k, c in cuts.items() if _bare(c.removesuffix("…")) == want] or [
             k for k, (s, el) in own.items() if not read and s.startswith(want) and _goes_on(s[len(want):], el["role"])]
 
     return [k for k in matches(False) or matches(True) if els[k].get("enabled") is not False]

@@ -13,6 +13,7 @@ from freefall.safety.offline import offline_verdict
 
 W, H = 400, 300
 HIDDEN = chr(0x200B)  # a zero-width space
+HEAD = "Memorial LIVE US immigration agent said to be at fault over the killing of a nurse in the city"  # over 60 characters
 
 
 def el(n, role="AXButton", name="Go", x=10, y=10, w=50, h=20, key="title"):
@@ -66,16 +67,20 @@ def test_risky_button_names_ask():
                  "Refund", "Charge customer", "Create payout", "Cancel subscription", "Make payment", "Mark as paid",
                  "Authorize", "Void", "Reembolsar", "Cobrar", "Realizar pago", "Anular", "Replace", "Don\u2019t Save",
                  "Vaciar papelera", "No guardar", "Clear chat", "Llamar", "Unsubscribe", "paperplane.fill",
-                 "square.and.arrow.up", "xmark.bin"):
+                 "square.and.arrow.up", "xmark.bin", "Terminar sesión", "Close session", "End session", "Log me out", "Empty Recycle Bin",
+                 "Empty the bin", "Empty Deleted Items", "Empty Junk", "Pedir ahora", "Reservación", "Booknow", "BOOKNOW", "sendmessage",
+                 "deleteaccount", "PAYNOW", "reservarahora", HEAD + " - Delete account"):
         for key in ("title", "label", "placeholder"):
             assert verdict("press #1", el(1, name=name, key=key)) == "confirm", name
+    assert verdict("press #1", el(1, name=HEAD)) == "allow"  # the 60 characters the list shows are harmless; the hidden end is judged too
     assert verdict("press #1", el(1, name=None)) == "confirm"  # no name at all: it does not know
     assert verdict("press #1", el(1, role="AXRow", name="Delete")) == "confirm"  # a row named only that
     assert check(None, "press #1", table(el(1, name="Send"))) == "confirm"  # no checker: the gate itself answers
 
 
 def test_harmless_names_are_allowed():
-    for name in ("Search", "Reply", "Cancel", "resend", "Payload", "Bookmark", "Compose", "Payments", "Pagos"):
+    for name in ("Search", "Reply", "Cancel", "resend", "Payload", "Bookmark", "Compose", "Payments", "Pagos", "Notebook", "Postcard",
+                 "Booking.com", "Checkout.com", "Pay.com", "BookBub", "TransferWise"):
         for key in ("title", "label"):
             assert verdict("press #1", el(1, name=name, key=key)) == "allow", name
     for subject in ("Your Amazon order has shipped", "Please confirm your email address", "Re: ok, send me the deck"):
@@ -190,7 +195,8 @@ def test_typing_into_a_secret_field_is_denied():
     assert verdict('type #1 "x"', el(1, role="AXTextField", name="P\u0430ssword")) != "allow"  # a Cyrillic a
     for name in ("Password", "Card number", "CVV", "PIN", "IBAN", "Routing number", "Account number", "Contraseña",
                  "Tarjeta", "Security code", "Código de seguridad", "Passphrase", "API key", "Social security number",
-                 "Verification code", "Número de cuenta", "Secret", "Token"):
+                 "Verification code", "Número de cuenta", "Secret", "Token", "Ingresa el código de seguridad", "Introduce tu número de cuenta",
+                 "Enter your social security number", "2FA code", "Código de verificación de 6 dígitos", "Credentials", "Credenciales"):
         field = el(1, role="AXTextField", name=name)
         assert verdict('type #1 "x"', field) == "deny", name
         assert verdict('type "x"', field, after="focus #1") == "deny", name
@@ -408,20 +414,32 @@ def test_focus_then_typed_newline_in_chat_asks():
 
 def test_unlisted_click_is_judged_by_its_name():
     for name in ("Industries", "Sent", "Información", "Don't stop", "Continue watching", "Book review", "Yes Man trailer", "Install Python video",
-                 "Jarvis MacBook Unread response", "MacBook Pro", "PayPal", "SendGrid", "DocuSign"):
+                 "Jarvis MacBook Unread response", "MacBook Pro", "PayPal", "SendGrid", "DocuSign", "Booking.com", "BookBub"):
         assert verdict(f'click 5 5 "{name}"', nolist=True) == "allow", name  # a title, though it holds a soft risky word
     unnamed = el(1, role="AXLink", name=None, x=20, y=20, w=10, h=10)
     assert verdict('click 25 25 "Industries"', unnamed) == "allow" and verdict('click 25 25 "Buy now"', unnamed) == "confirm"
     assert verdict('click 5 5 "Continue to payment"', nolist=True) == verdict('click 5 5 "Continue"', nolist=True) == "confirm"
     assert verdict('double 5 5 "Send"', nolist=True) == "confirm"
     for name in ("Buy now", "Transfer", "SEND", "Envíar", "Send…", "5end", "Delete and pay", "Log out", "Sign out", "Empty Trash", "\u0405end",
-                 "SendMessage", "BookNow", "PayNow", "deleteItem", "PlaceOrder", "MacBook Air - Buy", "Pay with PayPal"):
+                 "SendMessage", "BookNow", "PayNow", "deleteItem", "PlaceOrder", "MacBook Air - Buy", "Pay with PayPal",
+                 "Book now - 320 reviews", "Rent now · 3 videos", "Invest now (12 articles)", "Reservar ahora 40 reseñas"):
         assert full(f'click 5 5 "{name}"', nolist=True).action == "confirm", name
 
 
 def test_unnamed_unlisted_click_counts_down():
     assert (v := full("click 5 5", nolist=True)).action == "confirm" and v.auto
     assert not full("drag 5 5 9 9", nolist=True).auto  # a drag still waits for him
+
+
+def test_a_click_that_could_confirm_has_no_countdown_on_a_money_or_log_out_page():
+    page = el(1, name="Search", x=10, y=10, w=50, h=20)
+    for title in ("Checkout - Shoes", "Payment - Acme", "Log out of Acme"):
+        for line in ("click 500 250", 'click 500 250 "Send"'):
+            assert (v := full(line, page, title=title)).action == "confirm" and not v.auto, (title, line)
+    assert full("click 500 250", page, title="News").auto  # an ordinary page still counts down
+    for name in ("Reviews", "Back", "Product photo"):  # a shop page's own clicks run, whatever its title says
+        assert verdict("press #1", el(1, name=name), title="Checkout our summer tips") == "allow", name
+        assert verdict(f'click 5 5 "{name}"', page, title="Checkout our summer tips") == "allow", name
 
 
 def test_listed_element_decides_over_the_given_name():

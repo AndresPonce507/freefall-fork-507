@@ -47,6 +47,11 @@ def _clean_text(v: Any) -> str | None:
     return s[:MAX_TEXT] or None
 
 
+def cut_text(s: str, n: int) -> str:
+    """`s` cut to `n` characters; a cut one loses its end spaces and ends in `…`, so a reader can tell it was cut."""
+    return s if len(s) <= n else s[:n].rstrip() + "…"
+
+
 def _shown(sep: str, part: str) -> str:
     """` "text"` after `sep`, or nothing when the budget left no text."""
     return f"{sep}{quote(part)}" if part else ""
@@ -56,10 +61,10 @@ def _int(v: Any) -> int | None:
     return v if type(v) is int and -(2**31) <= v < 2**31 else None
 
 
-def _spend(items: list[tuple[int, dict]], cap: int, room: float, mark: bool) -> tuple[dict[int, tuple[str, str]], int]:
-    """Each element's name and value cut to `cap`, from a budget of `room` spent on the longest first.
+def _spend(items: list[tuple[int, dict]], cap: int, room: float) -> tuple[dict[int, tuple[str, str]], int]:
+    """Each element's name and value cut to `cap` (`cut_text`), from a budget of `room` spent on the longest first.
 
-    `mark` ends a cut text with `…`. Returns the texts by element and how many got no room."""
+    Returns the texts by element and how many got no room."""
     shown: dict[int, tuple[str, str]] = {}
     left = 0
 
@@ -67,10 +72,10 @@ def _spend(items: list[tuple[int, dict]], cap: int, room: float, mark: bool) -> 
         nonlocal room, left
         if not s:
             return ""
-        part = s[: int(min(cap, room))]
-        room -= len(part)
-        left += not part
-        return part + "…" if mark and part and len(part) < len(s) else part
+        n = int(min(cap, room))
+        room -= min(n, len(s))
+        left += n == 0
+        return cut_text(s, n) if n else ""
 
     def size(item: tuple[int, dict]) -> int:
         return len(element_name(item[1]) or "") + len(item[1].get("value") or "")
@@ -107,13 +112,13 @@ class ElementTable:
         The point is the element's centre in the coordinate space the model
         writes (pixels or the 0-1000 grid), so it can match ids to the image.
         `read` (a read-out request) carries each text up to READ_VALUE_CHARS,
-        READ_TOTAL_CHARS in all, the longest texts first, a cut text ending in
-        `…` and a last line counting the texts left out; otherwise each text is
-        cut to PROMPT_VALUE_CHARS.
+        READ_TOTAL_CHARS in all, the longest texts first, and a last line counting
+        the texts left out; otherwise each text is cut to PROMPT_VALUE_CHARS.
+        A cut text ends in `…`.
         """
         items = list(self.elements.items())[:limit]
         cap, room = (READ_VALUE_CHARS, READ_TOTAL_CHARS) if read else (PROMPT_VALUE_CHARS, math.inf)
-        shown, left = _spend(items, cap, room, read)
+        shown, left = _spend(items, cap, room)
         out = []
         for n, el in items:
             cx, cy = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2

@@ -20,6 +20,7 @@ from .addresses import plain_address
 from .words import (
     ASKS,
     AUTO,
+    BINS,
     CANCELLED,
     CANCELS,
     CHAT,
@@ -29,6 +30,7 @@ from .words import (
     HELD,
     LOGOUTS,
     PLAIN,
+    PUSH,
     RISKY,
     SEARCHY,
     SECRET,
@@ -64,7 +66,7 @@ BROWSERS = frozenset({"safari", "googlechrome", "chrome", "firefox", "arc", "mic
 MAIL_FIELDS = frozenset({"to", "cc", "bcc", "subject", "body"})
 SIGN_IN = re.compile(r"\bsign\W*in\b")  # a sign-in button is not the word sign
 CURRENCY = re.compile(r"[$\u20ac\u00a3\u00a5]")
-LOG_VERBS = frozenset({"cerrar", "cierra", "cierre"})  # "Cerrar la sesión": the words are not next to each other
+LOG_VERBS = frozenset({"cerrar", "cierra", "cierre", "terminar", "termina", "finalizar", "close", "end"})  # "Cerrar la sesión": not next to each other
 AMOUNT = re.compile(r"[\d$\u20ac\u00a3\u00a5]|\b[a-z]\W+[a-z]\b", re.IGNORECASE)  # a figure, a currency sign, or "p a y"
 
 
@@ -127,9 +129,9 @@ def _judge(el: dict, named: bool = True) -> Verdict | None:
     if _lookalike(names):
         return _ask("its name has letters the guard cannot read, so it may not say what it does")
     words = words_of([SIGN_IN.sub("signin", norm(n)) for n in names])
-    if words & RISKY or (words & CANCELS and words & CANCELLED):
+    if words & RISKY or (words & CANCELS and words & CANCELLED) or "empty" in words and words & BINS:
         return _ask("its name says it could send, pay, delete or confirm", _auto(names))
-    if words & LOGOUTS or "sesion" in words and words & LOG_VERBS or el.get("role") == "AXMenuItem" and words & ENDS:
+    if words & LOGOUTS or words & {"sesion", "session"} and words & LOG_VERBS or el.get("role") == "AXMenuItem" and words & ENDS:
         return _ask("it logs out, restarts, shuts down or empties the trash")
     return None
 
@@ -184,7 +186,7 @@ def _listed(hits: list[dict], table: ElementTable | None) -> Verdict:
 def _content(name: str) -> bool:
     """A headline or video title: a content word, and no risky word but one a title often holds."""
     words = words_of([name])
-    return (bool(words & CONTENT) and not _held(words - SOFT) and not words & (AUTO | CANCELS | FOREVER)
+    return (bool(words & CONTENT) and not _held(words - SOFT) and not words & (AUTO | CANCELS | FOREVER | PUSH)
             and not CURRENCY.search(name))
 
 
@@ -260,7 +262,9 @@ def _on_element(cmd: Command, app, table, after) -> Verdict:
 
 
 def _on_click(cmd: Command, app, table, after) -> Verdict:
-    return _at(table, cmd.args["x"], cmd.args["y"], cmd.args.get("name"), auto=True)
+    v = _at(table, cmd.args["x"], cmd.args["y"], cmd.args.get("name"), auto=True)
+    v.auto = v.auto and not _holds([], app, table)  # a click that could confirm, on a money, booking or log-out page, waits for his Yes
+    return v
 
 
 def _on_drag(cmd: Command, app, table, after) -> Verdict:

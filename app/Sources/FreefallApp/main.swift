@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var windows: [String: NSWindow] = [:]
     var hotkey: Hotkey?
     var talkKey = TalkKey()
+    private var anchor: NSWindow?  // hangs the popover when the menu-bar button is hidden
     private var indicatorObserver: AnyCancellable?
     let pointer = Pointer(system: .live, file: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Freefall/pointer-arrow.json"))
@@ -93,6 +94,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                         up: { [weak self] in self?.talkKeyUp() })
         if !state.onboarded { show("onboarding") } else { state.connect() }
         state.talk.prepareMic()  // so the first word is not cut
+        let atLogin = Self.launchedAtLogin()  // only the launch event knows
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in  // the button has no window yet
+            self?.openPopover(hiddenStart: atLogin)
+        }
+    }
+
+    /// Opened again (Dock, Finder, Spotlight, `open`): show the popover, never hide it.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openPopover(hiddenStart: false)
+        return false
+    }
+
+    static func launchedAtLogin() -> Bool {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        return event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == AEKeyword(keyAELaunchedAsLogInItem)
     }
 
     func applicationWillTerminate(_ n: Notification) {
@@ -151,8 +167,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc func togglePopover() {
-        guard let b = statusItem?.button else { return }
-        if popover.isShown { popover.performClose(nil) } else { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
+        if popover.isShown { popover.performClose(nil) } else { showPopover() }
+    }
+
+    /// Never activates the app or takes the key: a question waiting stays where it is.
+    func openPopover(hiddenStart: Bool) {
+        if PopoverOpening.decide(shown: popover.isShown, onboarded: state.onboarded, hidden: hiddenStart || NSApp.isHidden) == .show { showPopover() }
+    }
+
+    /// Under the menu-bar button; in full screen or behind the notch that button is not on screen, so from the top right of the screen with the pointer.
+    func showPopover() {
+        if let b = statusItem?.button, let w = b.window, w.occlusionState.contains(.visible),
+           PopoverOpening.buttonUsable(w.frame, screens: NSScreen.screens.map(\.frame)) {
+            popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
+            return
+        }
+        let here = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+        guard let here else { return }
+        let a = NSWindow(contentRect: PopoverOpening.fallbackSpot(visible: here.visibleFrame), styleMask: .borderless, backing: .buffered, defer: false)
+        a.backgroundColor = .clear
+        a.hasShadow = false
+        a.ignoresMouseEvents = true
+        a.isReleasedWhenClosed = false
+        a.level = .statusBar
+        a.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        a.orderFrontRegardless()  // not the key window: it takes nothing from what he is typing in
+        anchor = a
+        if let v = a.contentView { popover.show(relativeTo: v.bounds, of: v, preferredEdge: .minY) }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        anchor?.orderOut(nil)
+        anchor = nil
     }
 
     func show(_ name: String) {

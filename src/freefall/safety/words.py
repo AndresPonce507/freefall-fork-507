@@ -20,13 +20,15 @@ RISKY = frozenset({
     "sell", "vender", "trade", "swap", "stake", "invest", "invertir", "bid", "pujar", "withdrawal", "unsend", "finalizarcompra",
     "realizarpedido", "tramitarpedido", "hacerpedido", "deactivate", "desactivar", "closeaccount", "cerrarcuenta", "emptyspam",
     "vaciarspam", "showpassword", "copypassword", "revealpassword", "mostrarcontrasena", "vercontrasena",
-    "compra", "compre", "paga", "pague", "contratar", "abonar", "facturar",
+    "pedir", "reservacion", "reservaciones", "compra", "compre", "paga", "pague", "contratar", "abonar", "facturar",
     "cashout", "wiremoney", "cardnumber", "copycard",
     "tweet", "retweet", "repost", "envia", "envialo", "manda", "mandar", "elimina", "elimine", "borra", "borre", "suprimir", "quitar",
 })
 # Whole words after folding: "Log Out Alex…" holds "logout". Quitting one app is not here; it is his to undo.
-LOGOUTS = frozenset({"logout", "signout", "cerrarsesion", "cierrasesion", "cierresesion", "logoff", "disconnect", "desconectar"})  # these ask on a button too, not only in a menu
+LOGOUTS = frozenset({"logout", "signout", "cerrarsesion", "cierrasesion", "cierresesion", "logoff", "disconnect", "desconectar",
+                       "logmeout", "signmeout"})  # these ask on a button too, not only in a menu
 ENDS = LOGOUTS | {"restart", "reiniciar", "shutdown", "apagar", "emptytrash", "emptybin", "vaciarpapelera"}
+BINS = frozenset({"bin", "junk", "deleted"})  # "Empty" next to one of these empties it for good ("trash" and "papelera" are risky alone)
 CANCELS = frozenset({"cancel", "cancelar"})  # risky only next to what it ends
 CANCELLED = frozenset({"subscription", "plan", "order", "membership", "suscripcion"})
 CHAT = frozenset({"message", "reply", "comment", "chat", "mensaje", "responder", "comentario"})
@@ -42,6 +44,7 @@ PLAIN = AUTO | frozenset({  # the only other words a name that counts down may h
 })
 FOREVER = frozenset({"forever", "permanently", "permanent", "permanentemente", "definitivamente", "siempre", "account", "cuenta",
                      "all", "everything", "todo", "todos"})  # deleting for good waits, like emptying the trash
+PUSH = frozenset({"now", "ahora"})  # "Book now - 320 reviews": a button with a count, not a headline
 SOFT = frozenset({"continue", "continuar", "book", "yes", "si", "ok", "trade", "swap", "stake", "invest", "rent", "install", "reset"})  # a headline holds these
 CONTENT = frozenset({"watching", "reading", "review", "reviews", "news", "trailer", "video", "videos", "article", "episode",
                      "podcast", "club", "story", "chapter", "viendo", "leyendo", "resena", "noticias", "capitulo"})
@@ -55,6 +58,7 @@ SECRET = frozenset({
     "contrasena", "clave", "tarjeta", "pwd", "secret", "token", "passphrase", "passkey", "ssn", "apikey", "securitycode",
     "codigodeseguridad", "seedphrase", "privatekey", "recoverykey", "verificationcode", "onetimecode", "otp",
     "codigodeverificacion", "numerodecuenta", "socialsecuritynumber",
+    "2fa", "mfa", "credentials", "credenciales", "authenticationcode",
 })
 HELD = ((RISKY - AUTO) | MONEY | ENDS | SECRET)  # a word of these anywhere near a step keeps it waiting for him
 SEARCHY = frozenset({"search", "find", "buscar", "busqueda"})  # a form's address or URL field is not a search box
@@ -62,7 +66,24 @@ ASKS = frozenset({"ask", "assistant", "chatgpt", "gemini", "claude", "copilot"})
 # Brand names that hold a risky word inside a capital-letter compound: kept whole, not split into "Mac" + "Book".
 # Only these exact spellings; any other camel-case name still splits ("SendMessage", "PlaceOrder").
 BRANDS = re.compile(r"(?<![A-Za-z])(?:MacBook|PayPal|SendGrid|SendBird|PostHog|Postmates|OrderUp|DocuSign|HelloSign|WeTransfer|TweetDeck"
-                    r"|OkCupid|SharePoint|ShareFile|BookMyShow|BookStack)(?![a-z])")
+                    r"|OkCupid|SharePoint|ShareFile|BookMyShow|BookStack|BookBub|TransferWise)(?![a-z])")
+
+
+GLUE_NOUNS = frozenset({"now", "place", "complete", "message", "account", "order", "out", "money", "payment", "access", "email", "ahora", "mensaje", "cuenta",
+                        "sesion", "pedido", "pago", "all", "item", "compra"})
+GLUE = frozenset(w for w in RISKY | LOGOUTS | GLUE_NOUNS if len(w) > 2)  # what a name written in one lowercase run may be made of
+SITE = re.compile(r"(?<![\w.])([a-z0-9-]+)\.(com|net|org|io|co|app|ai|dev)\b")  # Booking.com is a site, not "booking"
+
+
+def _glued(token: str) -> set[str]:
+    """The words of GLUE that `token` is made of ("booknow" is book + now), else none; "bookmark" and "payload" stay whole."""
+    cuts: dict[int, list[str]] = {0: []}
+    for end in range(3, len(token) + 1):
+        start = next((j for j in range(max(0, end - 12), end - 2) if j in cuts and token[j:end] in GLUE), None)
+        if start is not None:
+            cuts[end] = [*cuts[start], token[start:end]]
+    pieces = cuts.get(len(token), [])
+    return set(pieces) if len(pieces) > 1 and set(pieces) & RISKY else set()
 
 
 def norm(text: str) -> str:
@@ -74,7 +95,8 @@ def norm(text: str) -> str:
 def words_of(texts: list[str]) -> set[str]:
     out: set[str] = set()
     for text in texts:
-        tokens = re.findall(r"[a-z0-9]+", norm(text))
-        # Pairs catch "Check out" and "Account number"; the joined name catches "S e n d".
-        out |= set(tokens) | {a + b for a, b in pairwise(tokens)} | {"".join(tokens)}
+        tokens = re.findall(r"[a-z0-9]+", SITE.sub(r"\1\2", norm(text)))
+        # Pairs and threes catch "Check out" and "Social security number"; the joined name catches "S e n d"; _glued, "booknow".
+        out |= set(tokens) | {a + b for a, b in pairwise(tokens)} | {a + b + c for a, b, c in zip(tokens, tokens[1:], tokens[2:])}
+        out |= {"".join(tokens)} | {p for t in tokens if len(t) > 5 for p in _glued(t)}
     return out

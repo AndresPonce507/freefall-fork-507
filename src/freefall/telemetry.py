@@ -2,7 +2,8 @@
 
 One file per session under `runs/`. Each line is a JSON object with `t`
 (session seconds), `type` and fields. Frames are not stored, only their
-sizes and timestamps. Typed text is stored, so treat runs/ as private.
+sizes and timestamps (the problem list keeps a picture of the screen when
+something fails: issues.py). Typed text is stored, so treat runs/ as private.
 """
 from __future__ import annotations
 
@@ -10,17 +11,18 @@ import json
 import os
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 from .clock import SessionClock
 from .issues import Watcher, default_path
+from .types import Frame
 
 
 class Telemetry:
     def __init__(self, runs_dir: str | Path, clock: SessionClock, session_id: str | None = None, enabled: bool = True,
-                 issues: str | Path | None = None):
+                 issues: str | Path | None = None, screen: Callable[[], Frame | None] | None = None):
         self.clock = clock
         self.session_id = session_id or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         self.enabled = enabled
@@ -35,7 +37,7 @@ class Telemetry:
             self.path = d / f"{self.session_id}.jsonl"
             fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
             self._fh = os.fdopen(fd, "a", encoding="utf-8")
-            self._watch = Watcher(issues or default_path(), str(self.path))  # the list of what failed (issues.py)
+            self._watch = Watcher(issues or default_path(), str(self.path), screen)  # the list of what failed (issues.py)
 
     def event(self, type_: str, **fields: Any) -> None:
         if not self._fh:

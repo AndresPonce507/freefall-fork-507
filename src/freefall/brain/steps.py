@@ -81,7 +81,8 @@ def missing(cmd: Command) -> str:
     """What Claude is told when a named line found no single element."""
     n = cmd.args["named"]
     return (f'{cmd.raw} did not run: no single enabled element is named "{n.name}" on the screen '
-            "(missing, disabled or two of them). Name something else, use a key, or say so.")
+            "(missing, disabled or two of them). A press cannot use plain text under a link; press the link's own #N from the list, "
+            "name something else, use a key, or say so.")
 
 
 def repeatable(cmd: Command, *lists: ElementTable | None) -> str | None:

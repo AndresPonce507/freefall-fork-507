@@ -48,4 +48,4 @@ def test_the_list_for_a_command_is_unchanged():
     t = table({"n": 1, "role": "AXButton", "title": "Reply", "x": 10, "y": 20, "w": 40, "h": 20},
               {"n": 2, "role": "AXTextField", "title": "To", "value": "j" * 200, "x": 10, "y": 60, "w": 200, "h": 20,
                "enabled": False})
-    assert t.lines() == ['#1 button "Reply" @30,30', '#2 textfield "To" = "' + "j" * 60 + '" (disabled) @110,70']
+    assert t.lines() == ['#1 button "Reply" @30,30', '#2 textfield "To" = "' + "j" * 60 + '…" (disabled) @110,70']

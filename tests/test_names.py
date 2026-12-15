@@ -3,6 +3,7 @@
 import asyncio
 
 from freefall.brain.names import bind, named
+from freefall.commands import quote
 from freefall.elements import ElementStore, parse_table
 
 
@@ -66,3 +67,27 @@ def test_static_text_with_the_same_name_is_not_a_candidate():
     store = ElementStore()
     store.put(table(el(3, "AXStaticText", "Reply"), el(12, "AXButton", "Reply")))
     assert asyncio.run(bind(named('press "Reply"'), store, timeout_s=0)) == "press #12"
+
+
+def _pressed(name, *els):
+    store = ElementStore()
+    store.put(table(*els))
+    return asyncio.run(bind(named('press ' + quote(name)), store, timeout_s=0))
+
+
+def test_a_name_cut_as_the_list_shows_it_presses_its_element():
+    head = 'Alex "Pretti" memorial LIVE US immigration agent charged with murder over killing in Minneapolis'
+    link, shown = el(5, "AXLink", head + " (3)"), table(el(5, "AXLink", head)).lines()[0].split('"', 1)[1].rsplit('"', 1)[0].replace('\\"', '"')
+    assert shown.endswith("…") and len(shown) <= 61  # the list marks the cut; it costs one character
+    assert all(_pressed(w, link, el(6, "AXLink", "News")) == "press #5" for w in (shown, shown[:-1], f" {shown[:-1]} ", head[:60]))
+    exact = "a" * 60
+    assert _pressed(exact, el(7, "AXButton", exact)) == "press #7" and _pressed(exact[:-1], el(7, "AXButton", exact)) is None  # not cut: whole
+    assert _pressed("Ana", el(8, "AXButton", "Anabel")) is None and _pressed("Ana…", el(8, "AXButton", "Ana…")) == "press #8"
+
+
+def test_two_names_cut_alike_press_nothing():
+    head = "Memorial LIVE: US immigration agent charged with murder over the killing of a nurse"
+    twins = (el(5, "AXLink", head), el(6, "AXLink", head + " - video"))
+    shown = head[:60].rstrip() + "…"
+    assert _pressed(shown, *twins) is None and _pressed(head[:60], *twins) is None
+    assert _pressed(shown, twins[0], el(9, "AXButton", shown)) is None  # reads the same: not told apart

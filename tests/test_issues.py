@@ -2,7 +2,9 @@ import asyncio
 import json
 import os
 import threading
+import timeit
 
+import pytest
 from test_server import DELETE, client, send, until
 
 from freefall import issues
@@ -204,3 +206,51 @@ def test_a_card_number_he_asked_to_type_never_reaches_the_list(tmp_path, capsys,
     assert not [w for w in ("hunter", "sk-ant", "abcdefghijklm", "ghp_", "4111") if w in issues.default_path().read_text()]
     p = next(p for p in listed(capsys) if "could not use" in p["why"])
     assert main(["issues", "show", p["id"]]) == 0 and "hunter" not in capsys.readouterr().out  # the view of the run record hides it too
+
+
+def test_typed_text_is_scrubbed_in_whatever_case_or_quotes_the_line_is_written():
+    secret, path = "Hunter2!zebra", issues.default_path()
+    for n, line in enumerate((f'write "{secret}"', f"type '{secret}'", f"type “{secret}”", f'TYPE "{secret}"', f"type {secret}")):
+        issues._last.clear()
+        t = tele(path.parent.parent, f"s_{n}")
+        task(t, "Task: fill the form\nFront app: Notes")
+        t.event("turn_done", turn=1, text=line + "\n", ttft_ms=1)
+        t.event("interrupt", reason=f"press #3 failed (the field rejected {secret}); the rest of that turn did not run.")
+        assert "rejected" in path.read_text() and secret not in path.read_text(), line
+
+
+def test_one_foreign_line_does_not_break_listing_or_showing(capsys):
+    path = issues.default_path()
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"[" * 100000 + b'\n{"at": "a", "kind": "slow", "why": "w", "run": 5, "t": "x"}\n')
+    assert len(issues.load(path)) == 1  # the nested line is skipped, not raised
+    assert main(["issues", "show", listed(capsys)[0]["id"]]) == 0  # a run that is no path and a time that is no number
+
+
+def test_two_writers_trimming_at_once_keep_every_line(monkeypatch):
+    path, real, once = issues.default_path(), os.replace, []
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b'{"at":"a","kind":"slow","why":"a"}\n' * 70000)  # over 2 MB: the next write trims it
+    def replace(src, dst):
+        if not once:  # a second process reaches its own trim while the first is in the middle of its
+            once.append(1)
+            issues.write(path, {"at": "a", "kind": "slow", "why": "second"})
+        return real(src, dst)
+
+    monkeypatch.setattr(issues.os, "replace", replace)
+    issues.write(path, {"at": "a", "kind": "slow", "why": "first"})
+    assert len(issues.load(path)) == 70002
+
+
+def test_reading_one_unfinished_type_line_takes_time_in_proportion_to_its_size():
+    assert timeit.timeit(lambda: issues.typed_in('type "' + '\\"' * 20000), number=1) < 1  # 4.3 s when the scan began again at every quote
+
+
+def test_a_hard_link_at_the_list_path_is_not_written_through(tmp_path):
+    victim, path = tmp_path / "victim.txt", issues.default_path()
+    victim.write_text("export PATH=/usr/bin\n")
+    path.parent.mkdir(parents=True)
+    os.link(victim, path)
+    with pytest.raises(OSError):  # the engine's observer swallows it: the line is lost, the other file is not touched
+        issues.write(path, {"at": "a", "kind": "slow", "why": "w"})
+    assert victim.read_text() == "export PATH=/usr/bin\n"
