@@ -175,6 +175,11 @@ RETRIES = 2  # failed steps in a row Claude may work around before the task ends
 REFUSED = ("dry_run_only", "mode_unavailable", "guide_mode")  # retrying would only be refused again
 
 
+def looked(cmd, seen: dict) -> dict[str, str]:
+    """What the app saw of the page a scroll acted on, short: its verdict goes in the step's record, and the problem list believes it."""
+    return {k: str(seen[k])[:80] for k in ("moved", "reply") if k in seen} if cmd.verb == "scroll" else {}
+
+
 def scripted(spec: str | None) -> bool:
     """True for providers that replay a fixed script instead of looking at the screen."""
     return (spec or "").partition(":")[0].strip().lower() in SCRIPTED_VENDORS
@@ -188,6 +193,7 @@ class WireSink(Executor):
         self.s = session
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted
+        self.observed: dict[str, str] = {}  # what the client saw of the step it just ran: moved, reply
         self.guide = guide
 
     async def execute(self, cmd, frame):
@@ -244,7 +250,9 @@ class WireSink(Executor):
             s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
             s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
-        answer = (reply.get("observed") or {}).get("reply") if cmd.verb in ("file_find", "scroll") else None
+        seen = reply.get("observed") or {}
+        self.observed = looked(cmd, seen)
+        answer = seen.get("reply") if cmd.verb in ("file_find", "scroll") else None
         return ExecResult(cmd, posted_t=s.clock.now(), answer=answer[:MAX_ANSWER] if isinstance(answer, str) else None)
 
 
@@ -273,8 +281,9 @@ class SessionBrain(Brain):
         s.serial += 1
         s.cmd_id = f"c_{s.serial:012d}"
         await s.emit("computer.safety.started", cmd_id=s.cmd_id)
+        self.executor.observed = {}
         await super()._dispatch(cmd, timing, frame, assessment)
-        timing.extra["cmd_id"] = s.cmd_id
+        timing.extra |= {"cmd_id": s.cmd_id, **self.executor.observed}
         await self.report(timing)
         error = timing.extra.get("error")
         if error or timing.extra.get("verdict") == "deny":
@@ -347,6 +356,7 @@ class SessionBrain(Brain):
         ):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
+        had = len(self.timings)
         for i, cmd in enumerate(commands, 1):
             if cmd.verb == "named" and (cmd := await self._bind(cmd)) is None:
                 break  # a remembered name that is not on the screen: the caller says why it stopped
@@ -356,4 +366,6 @@ class SessionBrain(Brain):
             )
             if self.interrupted.is_set() or self.timings[-1].extra["verdict"] == "deny":
                 break
+        for t in self.timings[had:]:  # a run with no model has no run_done to write them: the problem list judges these steps
+            self._log("timing", **t.to_dict())
         return self.confirmed

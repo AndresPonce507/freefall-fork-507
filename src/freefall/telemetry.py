@@ -47,6 +47,16 @@ class Telemetry:
         self._fh.write(json.dumps(rec, default=str) + "\n")
         self._fh.flush()
 
+    def frame(self, f: Frame) -> None:
+        """A frame whose changed boxes just arrived: only how much changed is kept (truth.py)."""
+        if self._watch:
+            self._watch.frame(f)
+
+    def front(self, app: str) -> None:
+        """The app the client says is in front now: no picture of a password manager (issues.py)."""
+        if self._watch:
+            self._watch.front(app)
+
     def close(self) -> None:
         if self._fh:
             self._fh.close()

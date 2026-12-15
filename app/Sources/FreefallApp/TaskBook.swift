@@ -9,6 +9,7 @@ enum TaskBook {
     /// UUID, start time and mode) even when an older run had the same task id.
     static func update(_ t: TaskUpdated, session: String?, mode: String, in tasks: inout [TaskRecord], now: Date = Date()) {
         let key = run(session: session, task: t.task_id)
+        if t.ignored { return tasks.removeAll { $0.run == key } }  // no row, no mark: nothing was asked of the Mac
         if let i = tasks.firstIndex(where: { $0.run == key }) {
             tasks[i].state = t.state
             tasks[i].title = t.title

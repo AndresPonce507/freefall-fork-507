@@ -17,6 +17,7 @@ from freefall.config import Config
 from freefall.mcp import build
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
+from freefall.telemetry import Telemetry
 from freefall.server import Hub
 from freefall.server.session import HEADER, Session
 from freefall.server.dispatch import WireGate, stale
@@ -122,7 +123,7 @@ def test_nack_stops_pending_and_requires_fresh_frame():
     asyncio.run(run())
 
 
-def test_held_modifier_runs_without_confirmation_but_delete_asks():
+def test_held_modifier_runs_without_confirmation_but_delete_asks(tmp_path):
     async def run():
         async with client("background") as (ws, s):
             # Holding keys is not irreversible: no prompt (a prompt would
@@ -135,6 +136,16 @@ def test_held_modifier_runs_without_confirmation_but_delete_asks():
                 await ack(ws, command)
             assert all("denied" not in r for r in await work)
             assert not s.held
+            s.telemetry = Telemetry(tmp_path / "runs", s.clock, session_id="s_1", issues=tmp_path / "issues.jsonl")
+            await send(ws, "ax.elements", table="t9", frame_seq=17, frame=[128, 96], elements=[], app="1Password")
+            await asyncio.sleep(0.05)
+            assert s.telemetry._watch.up == "1Password"  # the problem list is told what is in front: it takes no picture of a password manager
+            work = asyncio.create_task(s.call("act", lines=["scroll 64 48 0 120"]))
+            command = (await until(ws, "computer.commands"))["cmds"][0]
+            observed = {"moved": "no", "reply": "Already at the bottom"}  # what the app saw of the page itself
+            await send(ws, "computer.command.results", results=[dict(cmd_id=command["cmd_id"], at=1, ok=True, observed=observed)])
+            await work
+            assert '"moved": "no", "reply": "Already at the bottom"' in s.telemetry.path.read_text()
             # Deleting still asks, and a no is a no.
             work = asyncio.create_task(s.call("act", lines=[DELETE]))
             q = await until(ws, "confirm.request")
@@ -349,12 +360,13 @@ def test_http_auth(monkeypatch):
     asyncio.run(run())
 
 
-def test_sdk_tools():
+def test_sdk_tools(tmp_path):
     async def run():
         async with (
             client() as (ws, s),
             create_connected_server_and_client_session(build(s)) as c,
         ):
+            s.telemetry = Telemetry(tmp_path / "runs", s.clock, session_id="s_1", issues=tmp_path / "issues.jsonl")
             tools = (await c.list_tools()).tools
             assert len(tools) == 9 and all(
                 t.description and t.inputSchema for t in tools
@@ -374,6 +386,7 @@ def test_sdk_tools():
                 .content[0]
                 .text
             )
+            assert '"command": "type \\"sudo test\\""' in s.telemetry.path.read_text()  # a run with no model logs its steps too
             assert (await c.call_tool("freefall_act", {"lines": ["click 500 500"]})).isError
             result = await c.call_tool("freefall_run_task", {"text": "hello"})
             key = json.loads(result.content[0].text)["task_id"]

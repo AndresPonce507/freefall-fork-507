@@ -14,7 +14,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from .. import instant, issues
+from .. import instant, issues, overheard
 from ..brain import BrainConfig
 from ..commands import PIXELS
 from ..capture.ring import FrameRing
@@ -25,7 +25,7 @@ from ..recipes import Recipes
 from ..tasks import TaskStore
 from ..elements import ElementStore
 from ..types import Frame
-from . import ears, handlers, listen, selected
+from . import ears, handlers, keep, listen, selected
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 from .resume import Resume
 
@@ -60,7 +60,7 @@ class Session:
         self.consent = False
         self.serial = 0
         self.pending = {}
-        self.job = None
+        self.job = self.signoff = None  # signoff: the task that returns the capsule from "Not for me?" to Listening
         self.current = None
         self.stopping = False
         self.asking = set()  # the ids of the questions put to him that wait for an answer
@@ -124,12 +124,12 @@ class Session:
             self.media_seq += 1
             await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
 
-    async def label(self, value):
+    async def label(self, value, detail=None):
         if value in ("Paused", "Listening"):
             self.held.clear()
         if value != self.status:
             self.status = value
-            await self.emit("computer.label.updated", label=value)
+            await self.emit("computer.label.updated", label=value, **({"detail": detail} if detail else {}))
 
     async def request(self, key, kind, timeout, **data):
         future = self.pending[key] = asyncio.get_running_loop().create_future()
@@ -433,7 +433,8 @@ class Session:
             shown = "; ".join(b.confirmed)
             self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
             del self.guide_history[:-GUIDE_HISTORY]
-        self.tasks.note(result.summary or result.status, t.id)
+        if overheard.settle(self, b, t, ran, result):  # done "not for me": nothing said, kept or joined
+            return None
         if result.status == "done" and not asked:
             listen.remember(self, t.title, ran, b)
         # "asked": the model put a question to the user (spoken as a say
@@ -486,7 +487,7 @@ class Session:
         frame = self.ring.newest() or await self.ring.wait_first()
         if frame is None:
             raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
-        return await self.run_lines(t, instant.plan(intent, frame.width, frame.height, self.pointer_px(frame)), decider)
+        return await keep.work(self, t, instant.plan(intent, frame.width, frame.height, self.pointer_px(frame)), decider)
 
     async def run_local(self, text, lines, table=None, quiet=False):
         """Run command lines found on the Mac, no model, as a task of their own. True when every line ran."""
@@ -495,7 +496,7 @@ class Session:
         self.telemetry and self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=listen.kind_of(lines))  # a failed step carries no earlier request
         self.stopped.discard(t.id)
         self.current, self.last_run, self.claude_ask = t.id, [], None
-        self.job = asyncio.create_task(self._job(t, self.run_lines(t, lines, None, table), quiet))
+        self.job = asyncio.create_task(self._job(t, keep.work(self, t, lines, None, table), quiet))
         try:
             return await self.job
         except asyncio.CancelledError:
@@ -503,7 +504,7 @@ class Session:
                 raise
             return False
 
-    async def run_lines(self, t, lines, decider=None, table=None):
+    async def run_lines(self, t, lines, decider=None, table=None, end_ok=False):
         """The lines go through the same safety gate, mode checks and client acknowledgements as a
         model's lines. Returns the sentence that says why they did not all run, or None."""
         await self.fresh()
@@ -516,7 +517,7 @@ class Session:
         self.last_run = listen.ran_by(b)
         self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
         why = listen.step_failure(b) or ("stopped" if len(b.timings) < len(lines) else None)
-        return listen.unrun(t.title, why, lines[len(self.last_run):])
+        return listen.unrun(t.title, why, lines[len(self.last_run):], end_ok and keep.at_end(b, why))
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when

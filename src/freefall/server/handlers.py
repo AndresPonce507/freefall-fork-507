@@ -32,6 +32,7 @@ async def on_media_frame_meta(s, d, kind):
                     if k in d
                 }
             )
+            s.telemetry and s.telemetry.frame(f)  # the problem list learns how much of the screen each step changed
 
 
 async def on_input_audio_end(s, d, kind):
@@ -101,6 +102,7 @@ async def on_ax_elements(s, d, kind):
     s.elements.receive(d)
     if app:
         s.front = s.state["frontmost_app"] = app
+        s.telemetry and s.telemetry.front(app)
     if app and not unchanged:
         bundle, title = d.get("bundle"), d.get("title")
         s.front_hints = app_hints(app, bundle if isinstance(bundle, str) else None,

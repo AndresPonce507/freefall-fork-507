@@ -28,7 +28,7 @@ extension ClientSession {
             runElement(cmd, command, backend: backend, ticket: ticket)
             return
         }
-        if let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
+        if isStale(command, cmd) {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }
@@ -70,6 +70,14 @@ extension ClientSession {
         } else {
             run()
         }
+    }
+
+    /// The screen changed around the point a command was aimed at since its picture. A scroll aims at no button, and the page is
+    /// still moving from the last one: a changed screen never makes it stale.
+    func isStale(_ command: Command, _ cmd: WireCommand) -> Bool {
+        if case .scroll = command { return false }
+        guard let pt = command.point else { return false }
+        return history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt)
     }
 
     /// What the brain gets for one command: `error` and `observed` only,

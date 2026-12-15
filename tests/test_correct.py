@@ -22,7 +22,8 @@ def test_a_correction_goes_on_with_the_same_task(monkeypatch):
             for n, words in enumerate(("reply to Ana", "no, the other one", "I meant Chrome")):
                 await say(mac, f"u{n}", words, final=True)
                 await wait_until(lambda n=n: len(claude.seen) > n, what=f"an ask for {words!r}")
-            assert all(x in claude.seen[-1] for x in ("reply to Ana", "the other one", "I meant Chrome"))
+            assert "reply to Ana" in claude.seen[1] and "the other one" in claude.seen[1]
+            assert "reply to Ana" in claude.seen[2] and "I meant Chrome" in claude.seen[2] and "the other one" not in claude.seen[2]  # two utterances at most: the last correction replaces the one before
     asyncio.run(run())
 
 

@@ -148,6 +148,9 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
             notes = nil
         }
     }
+
+    /// Words that were not for the Mac (overheard.py): the engine ended the task with this note and did nothing.
+    public var ignored: Bool { state == "done" && notes?.last == "not for me" }
 }
 
 public struct ClockReport: Codable, Equatable, Sendable {

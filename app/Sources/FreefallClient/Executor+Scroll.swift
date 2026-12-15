@@ -29,8 +29,19 @@ struct ScrollEnv {
     var stack: (pid_t) -> [StackedWindow] = { Executor.liveStack(pid: $0) }
     var warp: (CGPoint) -> Void = { CGWarpMouseCursorPosition($0) }
     var sleep: (Double) -> Void = { usleep(UInt32($0 * 1_000_000)) }
-    /// How long a page gets to move before it is looked at again.
-    var settle = 0.4
+    /// A page is looked at again every `poll` seconds until it is seen moved, for at most `settle` seconds.
+    var poll = 0.1
+    var settle = 1.2
+}
+
+/// What a look at the page said: it moved, it did not, or nobody can tell. The counts say how it was judged.
+enum ScrollVerdict { case moved, still, unchecked }
+
+struct ScrollJudgement {
+    var verdict = ScrollVerdict.unchecked
+    /// Pieces really in view before and after, and how many of them moved the scroll's way.
+    var before = 0, after = 0, movers = 0
+    func text(ms: Int) -> String { "in view \(before) before, \(after) after, \(movers) moved, \(ms) ms" }
 }
 
 extension Executor {
@@ -78,18 +89,16 @@ extension Executor {
         var ways: [(via: String, run: () throws -> Bool)] = []
         if clear { ways.append(("hid-events", { pointerMayHaveMoved = true; try self.postAll(Self.chunks(at), to: .system); return true })) }
         ways.append(("ax-scroll", { spot.step(down, abs(ev.dy)) }))
-        var last: String?
+        var last: String?, judged = ""
         let t = clock.now()
         for way in ways {
             do { guard try way.run() else { continue } } catch { return ExecOutcome(ok: false, error: "\(error)", via: way.via, planned: planned, cursor: cursor) }
             last = way.via
-            scroll.sleep(scroll.settle)
-            let after = spot.look()
-            if before.isEmpty || after.isEmpty {  // nothing to compare: it went out, and nobody can say it landed
-                return ExecOutcome(ok: true, via: way.via, postedAt: t, observed: ["moved": "unchecked"], planned: planned, cursor: aim)
-            }
-            if Self.moved(before, after, page: spot.frame ?? .infinite, down: vertical ? down : nil) {
-                return ExecOutcome(ok: true, via: way.via, postedAt: t, observed: ["moved": "yes"], planned: planned, cursor: aim)
+            let (j, ms) = watch(spot, before: before, down: vertical ? down : nil)
+            judged = j.text(ms: ms)
+            if j.verdict != .still {  // seen moving, or nothing to compare: it went out, and nobody can say it did not land
+                return ExecOutcome(ok: true, via: way.via, postedAt: t, observed: ["moved": j.verdict == .moved ? "yes" : "unchecked", "judged": judged],
+                                   planned: planned, cursor: aim)
             }
         }
         guard let via = last else {
@@ -97,10 +106,10 @@ extension Executor {
             return ExecOutcome(ok: false, error: "no_effect: \(why)", via: "none", planned: planned, cursor: cursor)
         }
         if vertical, spot.atEnd(down) == true {
-            return ExecOutcome(ok: true, via: via, postedAt: t, observed: ["moved": "no", "reply": down ? "Already at the bottom" : "Already at the top"],
+            return ExecOutcome(ok: true, via: via, postedAt: t, observed: ["moved": "no", "reply": down ? "Already at the bottom" : "Already at the top", "judged": judged],
                                planned: planned, cursor: aim)
         }
-        return ExecOutcome(ok: false, error: "no_effect: the page did not move", via: via, observed: ["moved": "no"], planned: planned, cursor: cursor)
+        return ExecOutcome(ok: false, error: "no_effect: the page did not move", via: via, observed: ["moved": "no", "judged": judged], planned: planned, cursor: cursor)
     }
 
     /// One scroll as several events of at most 5 lines a few milliseconds apart: what Chrome is known to take, and smoother to see.
@@ -117,21 +126,58 @@ extension Executor {
         return Array(out.dropLast())
     }
 
-    /// The page moved the scroll's way (down: pieces rise; no direction: any way). Only pieces really in view count, before or
-    /// after; one parked at the edge says nothing. It takes 3 of them (a third, on a small page) moving by a similar distance,
-    /// or crossing the edge the right way, so a lone ticker is not enough.
-    static func moved(_ before: ScrollReading, _ after: ScrollReading, page: CGRect, down: Bool?) -> Bool {
-        if let b = before.bar, let a = after.bar, abs(a - b) > 0.0001, down.map({ $0 == (a > b) }) ?? true { return true }
-        var near: [Double] = [], crossed = 0, inView = 0
-        for (b, a) in zip(before.pieces, after.pieces) where ScrollSpot.shows(b, page) || ScrollSpot.shows(a, page) {
-            inView += 1
+    /// Looks at the page again every `poll` seconds until it is judged moved, for at most `settle` seconds, so a page that moved at
+    /// once answers at once and a slow one is not given up on (nor scrolled a second way) too soon. Nothing to compare: no wait.
+    func watch(_ spot: ScrollSpot, before: ScrollReading, down: Bool?) -> (ScrollJudgement, ms: Int) {
+        guard !before.isEmpty else { return (ScrollJudgement(), 0) }
+        let start = clock.now(), polls = max(1, Int((scroll.settle / scroll.poll).rounded(.up)))
+        var j = ScrollJudgement(), n = 0
+        repeat {
+            scroll.sleep(scroll.poll)
+            n += 1
+            j = Self.judge(before, spot.look(), page: spot.frame ?? .infinite, down: down)
+        } while j.verdict != .moved && n < polls && clock.now() - start < scroll.settle
+        return (j, Int((max(Double(n) * scroll.poll, clock.now() - start) * 1000).rounded()))
+    }
+
+    /// Did the page move the scroll's way (down: pieces rise; no direction: any way)? Only pieces really in view count, before or
+    /// after; one parked at the edge says nothing. It takes 2 of them moving by a similar distance, or crossing the edge the right
+    /// way (so a lone ticker is not enough, and a bar of fixed links beside two paragraphs is), or one piece as tall as most of the
+    /// page (a chart) shifted whole. With fewer than 4 pieces in view and no bar, "did not move" cannot be told from a page that is
+    /// hard to read: unchecked.
+    static func judge(_ before: ScrollReading, _ after: ScrollReading, page: CGRect, down: Bool?) -> ScrollJudgement {
+        var j = ScrollJudgement()
+        guard !before.isEmpty, !after.isEmpty else { return j }
+        j.before = before.pieces.filter { ScrollSpot.shows($0, page) }.count
+        j.after = after.pieces.filter { ScrollSpot.shows($0, page) }.count
+        let bars = before.bar != nil && after.bar != nil
+        if let b = before.bar, let a = after.bar, abs(a - b) > 0.0001, down.map({ $0 == (a > b) }) ?? true {
+            j.verdict = .moved
+            return j
+        }
+        var near: [Double] = [], crossed = 0, seen = 0, tall = false
+        for (b, a) in zip(before.pieces, after.pieces) {
+            guard !b.isNull, !a.isNull else { continue }  // unreadable (the browser rebuilt its tree): says nothing
+            tall = tall || down.map { shiftedWhole(b, a, page: page, down: $0) } ?? false
+            guard ScrollSpot.shows(b, page) || ScrollSpot.shows(a, page) else { continue }
+            seen += 1
             let d = down.map { Double($0 ? b.minY - a.minY : a.minY - b.minY) } ?? Double(max(abs(a.minY - b.minY), abs(a.minX - b.minX)))
             guard d > 0.5 else { continue }
             if ScrollSpot.shows(b, page) && ScrollSpot.shows(a, page) { near.append(d) } else { crossed += 1 }
         }
         let median = near.sorted()[safe: near.count / 2] ?? 0
-        let alike = near.filter { abs($0 - median) <= max(2, median / 4) }.count
-        return inView > 0 && alike + crossed >= min(3, (inView + 2) / 3)
+        j.movers = near.filter { abs($0 - median) <= max(2, median / 4) }.count + crossed
+        let moved = tall || j.movers >= 2
+        j.verdict = moved ? .moved : (seen < 4 && !bars ? .unchecked : .still)
+        j.movers += tall && j.movers == 0 ? 1 : 0
+        return j
+    }
+
+    /// A piece that fills half the page or more, moved whole the scroll's way (both edges by the same distance).
+    static func shiftedWhole(_ b: CGRect, _ a: CGRect, page: CGRect, down: Bool) -> Bool {
+        guard !b.isNull, !a.isNull, max(b.intersection(page).height, a.intersection(page).height) * 2 >= page.height else { return false }
+        let top = Double(down ? b.minY - a.minY : a.minY - b.minY), bottom = Double(down ? b.maxY - a.maxY : a.maxY - b.maxY)
+        return top > 0.5 && abs(top - bottom) <= 2
     }
 }
 

@@ -206,6 +206,8 @@ def test_a_card_number_he_asked_to_type_never_reaches_the_list(tmp_path, capsys,
     assert not [w for w in ("hunter", "sk-ant", "abcdefghijklm", "ghp_", "4111") if w in issues.default_path().read_text()]
     p = next(p for p in listed(capsys) if "could not use" in p["why"])
     assert main(["issues", "show", p["id"]]) == 0 and "hunter" not in capsys.readouterr().out  # the view of the run record hides it too
+    issues.write(issues.default_path(), {"at": "2026-12-15T00:00:00Z", "kind": "refused", "why": "used sk-ant-api03-abcdefghijklmnopqrstuvwxyz", "asked": "ghp_abcdefghijklmnopqrstuvwxyz0123456789"})
+    assert "ghp_" not in json.dumps(listed(capsys)) and "sk-ant" not in json.dumps(listed(capsys))  # a line the app wrote, shown whole: its keys go too
 
 
 def test_typed_text_is_scrubbed_in_whatever_case_or_quotes_the_line_is_written():

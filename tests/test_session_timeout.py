@@ -17,7 +17,7 @@ def test_session_timeout_reports_a_stopped_task_with_a_timeout_reason():
             await asyncio.Event().wait()
 
         try:
-            await session.plan(SimpleNamespace(run=wait_for_model), task)
+            await session.plan(SimpleNamespace(run=wait_for_model, overheard=False), task)
             [told] = [c.kwargs for c in session.emit.await_args_list if c.args[0] == "error"]
             assert told["code"] == "timeout" and "offline test" in told["message"]
             assert session.describe(session.tasks.get(task.id))["state"] == "stopped"

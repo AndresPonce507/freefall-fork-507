@@ -11,6 +11,10 @@
     type <text>                -> type "<text>"
     again | a little more      -> within 15 s of a scroll: the same scroll
                                   (a little more: half of it)
+    more | less | the same amount | un poquito | más | menos
+                               -> within 15 s of a scroll: one and a half times, half of it, the same, half of it
+    keep scrolling [down] | keep going | keep doing it | sigue bajando
+                               -> the same scroll, again and again (server/keep.py)
 
 A match becomes ordinary command lines. The session runs them through the
 safety gate and its mode (dry-run, background, drive) exactly like lines a
@@ -65,21 +69,32 @@ SITES = {
     "amazon": "https://www.amazon.com", "wikipedia": "https://www.wikipedia.org", "reddit": "https://www.reddit.com",
 }
 # Words that mean nothing before or after a request: the one list instant, reflex and early share.
-FILLERS = ("ok", "okay", "so", "um", "uh", "hey", "now", "please", "freefall", "can you", "could you", "would you")
+FILLERS = ("ok", "okay", "so", "um", "uh", "hey", "now", "please", "freefall", "good", "great", "perfect", "nice", "can you", "could you", "would you")
 FILLER = "|".join(FILLERS)
 _LEADING = re.compile(rf"^(?:(?:{FILLER})[,\s]+)+", re.I)
 _SCROLL = re.compile(
-    r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
+    r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:(?:little|tiny)\s+)?bit|a\s+little|a\s+lot|more))?$",
     re.I,
 )
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
 _CLICK = re.compile(r"^(double[\s-]?click|right[\s-]?click|click)(?:\s+(?:here|there|it|that))?$", re.I)
+_WAY = r"(?:scroll\s+(up|down)\s+)?"
+_SMALL = r"(?:(?:a\s+)?(?:(?:little|tiny|wee)(?:\s+bit)?|bit))"
 _REPEAT = re.compile(
-    r"^(?:(again|once\s+more|one\s+more\s+time|keep\s+going|keep\s+scrolling|scroll\s+more|more)"
-    r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$",
+    rf"^{_WAY}(?:(again|once\s+more|one\s+more\s+time|same\s+again|(?:the\s+)?same(?:\s+amount)?|scroll\s+more)"
+    rf"|((?:just\s+)?{_SMALL}\s+more|just\s+a\s+(?:little|bit)|un\s+poquito)"
+    rf"|(more|m\u00e1s|mas)"
+    rf"|((?:just\s+)?{_SMALL}\s+less|less|menos))$",
     re.I,
 )
+_KEEP = re.compile(
+    r"^(?:keep\s+(?:on\s+)?(?:scrolling(?:\s+(up|down))?|going|doing\s+it)|sigue\s+(bajando|subiendo))"
+    r"(?:\s+the\s+same(?:\s+amount)?)?(?:\s+until\s+i\s+(?:stop|say\s+stop))?$",
+    re.I,
+)
+_SIGN = {"down": 1, "bajando": 1, "up": -1, "subiendo": -1}
+_SCALES = (1.0, 0.5, 1.5, 0.5)  # the _REPEAT groups after the direction: the same, a little more, more, less
 
 
 class InstantError(ValueError):
@@ -96,7 +111,7 @@ class Intent:
     dy: int = 0
     button: str = "left"
     count: int = 1
-    scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
+    scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more or less, 1.5 = more
 
 
 def without_fillers(text: str) -> str:
@@ -223,12 +238,30 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
             return Intent("click", button="right")
         return Intent("click")
 
+    return _again(low, last_scroll, now)
+
+
+def keeps(text: str) -> bool:
+    """"keep scrolling", "keep going", "sigue bajando": the same scroll, over and over."""
+    return _KEEP.match(_clean(text)) is not None
+
+
+def _again(low: str, last_scroll, now) -> Intent | None:
+    """The scroll words that need the last scroll: again, more, less, keep scrolling. Within 15 s of it, but "keep scrolling down" needs none."""
+    last = last_scroll[1:] if last_scroll and now is not None and 0 <= now - last_scroll[0] <= REPEAT_WINDOW_S and any(last_scroll[1:]) else None
+    if m := _KEEP.match(low):
+        sign = _SIGN.get((m[1] or m[2] or "").lower())
+        if sign:
+            return Intent("repeat", dy=sign * (abs(last[1]) if last and last[1] else NOTCH_PX))
+        return Intent("repeat", dx=last[0], dy=last[1]) if last else None
     m = _REPEAT.match(low)
-    if m and last_scroll is not None and now is not None:
-        t, dx, dy = last_scroll
-        if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy):
-            return Intent("repeat", dx=dx, dy=dy, scale=0.5 if m.group(2) else 1.0)
-    return None
+    if not (m and last):
+        return None
+    dx, dy = last
+    if sign := _SIGN.get((m[1] or "").lower()):
+        dx, dy = 0, sign * abs(dy or dx)
+    scale = next(k for g, k in zip(m.groups()[1:], _SCALES) if g)
+    return Intent("repeat", dx=dx, dy=dy, scale=scale)
 
 
 def _scaled(v: int, k: float) -> int:

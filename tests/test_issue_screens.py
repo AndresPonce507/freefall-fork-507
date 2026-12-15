@@ -18,6 +18,7 @@ NOW = [100.0]  # one fake time for the session clock and the engine's own
 @pytest.fixture(autouse=True)
 def fresh(monkeypatch):
     monkeypatch.setattr(issues, "_typed_at", -1e9)  # nobody has typed yet
+    monkeypatch.setattr(issues, "_secret", False)  # nor given a secret
     monkeypatch.setattr(issues.time, "monotonic", lambda: NOW[0])
 
 
@@ -42,7 +43,7 @@ def test_a_problem_keeps_the_screen_it_happened_on(tmp_path, capsys):
     assert len(pictures()) == 1 and issues.load(issues.default_path())[-1]["screen"] == ""
 
 
-def test_typing_or_a_secret_request_keeps_no_picture(tmp_path):
+def test_typing_or_a_secret_request_keeps_no_picture(tmp_path, monkeypatch):
     t = watch(tmp_path)
 
     def fail(after, n):  # a problem `after` seconds later, a fresh frame held
@@ -56,6 +57,14 @@ def test_typing_or_a_secret_request_keeps_no_picture(tmp_path):
     fail(12, "b")  # asked to type; no typing seen yet
     t.event("turn_done", turn=1, text='type "hello"\n', ttft_ms=1)
     fail(12, "c")  # a step after the typing
+    t.event("task_start", task_id="5")
+    fail(30, "x")  # long after plain typing, a new request: a picture again
+    t.event("task_start", task_id="6")
+    t.event("turn_done", turn=1, text='type "sk-ant-api03-abcdefghijklmnopqrstuvwxyz"\n', ttft_ms=1)  # a key typed into an editor stays on the screen
+    t.event("task_start", task_id="7")
+    fail(600, "k")  # however late: no picture
+    assert len(pictures()) == 1
+    monkeypatch.setattr(issues, "_secret", False)  # as if the brain began again
     t.event("task_start", task_id="3")
     t.event("turn", turn=1, context="Task: my password is hunter2\nFront app: Safari", elements=3)
     fail(12, "d")  # he gave a secret
@@ -63,18 +72,36 @@ def test_typing_or_a_secret_request_keeps_no_picture(tmp_path):
     t.event("task_start", task_id="4")
     fail(5, "e")  # the next request fails while what he typed is on screen...
     watch(tmp_path).event("provider_error", error="ProviderError: g")  # ...or another session does
+    assert len(pictures()) == 1
+    fail(600, "f")  # a secret can still be on the screen long after: never a picture again
+    assert len(pictures()) == 1
+
+
+def test_a_password_manager_in_front_is_never_pictured(tmp_path):
+    t = watch(tmp_path)
+    for n, app in enumerate(("1Password", "Passwords", "Keychain Access", "Bitwarden")):
+        t.front(app)  # the client says what is in front
+        t.event("provider_error", error=f"ProviderError: {n}")
+    t.front("Safari")
+    t.event("task_start", task_id="1")
+    t.event("turn", turn=1, context="Task: Open it\nFront app: LastPass", elements=3)  # or the request's own screen says so
+    t.event("provider_error", error="ProviderError: last")
     assert pictures() == []
-    fail(30, "f")  # the same, long after: a picture again
+    t.event("turn", turn=1, context="Task: Open it\nFront app: Safari", elements=3)
+    t.event("provider_error", error="ProviderError: ok")
     assert len(pictures()) == 1
 
 
 def test_only_the_newest_pictures_stay_and_fixed_ones_go(tmp_path, monkeypatch):
     monkeypatch.setattr(issues, "REPEAT_S", 0)
     t = watch(tmp_path)
+    old = issues.default_path().with_suffix("") / "5.jpg"  # a week old, whatever its place in the order
+    old.parent.mkdir(mode=0o700, parents=True)
+    old.write_bytes(b"old")
     for _ in range(44):
         t.event("provider_error", error="ProviderError: busy")
     t.event("interrupt", reason=GONE)
-    assert len(pictures()) == 40  # the writer is done: only the newest are left
+    assert len(pictures()) == 40 and not old.exists()  # the writer is done: only the newest are left
     victim = tmp_path / "victim.jpg"
     victim.write_bytes(b"not his")
     issues.write(issues.default_path(), {"at": "2026-12-15T00:00:00Z", "kind": "refused", "why": "planted", "screen": str(victim)})

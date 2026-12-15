@@ -13,11 +13,17 @@ import Testing
         let page = CGRect(x: 0, y: 155, width: 1512, height: 827)
         let longest = 4060.0
         var offset = 0.0, steps = 0, applied = 0, reads = 0, warps: [CGPoint] = []
-        var stuck = false, blind = false, ticker = false, noStep = false
+        var stuck = false, blind = false, ticker = false, noStep = false, chart = false, few = false
+        var delay = 0, sleeps = 0  // the page moves only at the sleep after `delay` of them: Chrome refreshing late
 
         func reading() -> ScrollReading {
             reads += 1
             if blind { return ScrollReading() }
+            if few { return ScrollReading(pieces: [CGRect(x: 0, y: 300, width: 60, height: 20), CGRect(x: 0, y: 400, width: 60, height: 20)]) }
+            if chart {  // Bloomberg: a bar of 8 fixed links, and one chart as tall as the page
+                return ScrollReading(pieces: (0..<8).map { CGRect(x: 10 * Double($0), y: 170, width: 60, height: 20) }
+                    + [CGRect(x: 20, y: 300 - offset, width: 800, height: 2000), CGRect(x: 0, y: page.maxY, width: 60, height: 20)])  // + a parked footer
+            }
             var all = (0..<30).map { CGRect(x: 10 * Double($0), y: 170, width: 60, height: 20) }
             all += (0..<120).map { CGRect(x: 20, y: min(page.maxY, max(page.minY + 7, 200 + 40 * Double($0) - offset)), width: 300, height: 20) }
             if ticker { all[40].origin.y -= 30 * Double(reads) }  // one piece moving on its own
@@ -38,8 +44,7 @@ import Testing
         e.runningPID = { _ in 42 }
         e.frontmostPID = { front }
         e.pointerLocation = { (50, 50) }  // on his tab strip, off the page
-        e.scroll.settle = 0
-        e.scroll.sleep = { _ in c.absorb(poster.log) }
+        e.scroll.sleep = { _ in c.sleeps += 1; if c.sleeps > c.delay { c.absorb(poster.log) } }
         e.scroll.warp = { c.warps.append($0) }
         e.scroll.stack = { _ in [StackedWindow(x: 0, y: 0, w: 2000, h: 2000, isTarget: onTop, owner: onTop ? nil : "Mail")] }
         e.scroll.spot = { _, _ in
@@ -53,6 +58,8 @@ import Testing
         }
         return (e, poster)
     }
+
+    private func judged(_ o: ExecOutcome) -> String { o.observed["judged"] ?? "" }
 
     private func sent(_ poster: RecordingPoster) -> [OSEvent] { poster.log.map(\.0).filter { $0.kind == .scroll } }
 
@@ -108,5 +115,51 @@ import Testing
         let mid = Chrome()
         mid.stuck = true
         #expect(rig(mid).0.execute(down, mapping: mapping).error == "no_effect: the page did not move")
+    }
+}
+
+extension ScrollTests {
+    @Test func a_page_that_moves_late_still_counts_as_moved() {
+        let c = Chrome()
+        c.delay = 3  // Chrome shows the move only on the 4th look
+        let (e, poster) = rig(c)
+        let out = e.execute(down, mapping: mapping)
+        #expect(out.ok && out.observed["moved"] == "yes" && out.via == "hid-events" && c.steps == 0 && sent(poster).count == 5)
+        #expect(judged(out).hasSuffix("moved, 400 ms") && judged(out).hasPrefix("in view 50 before, 50 after"))
+        // A chart as tall as the page, shifted, is enough on its own beside 8 fixed links; still, the same page is a failure.
+        let t = Chrome()
+        t.chart = true
+        #expect(rig(t).0.execute(down, mapping: mapping).observed["moved"] == "yes")
+        let s = Chrome()
+        s.chart = true
+        s.stuck = true
+        #expect(rig(s).0.execute(down, mapping: mapping).error == "no_effect: the page did not move")
+        // Two pieces in view that did not move are too few to say anything: it goes on, unchecked.
+        let f = Chrome()
+        f.few = true
+        #expect(rig(f).0.execute(down, mapping: mapping).observed["moved"] == "unchecked")
+    }
+
+    @Test func a_page_that_moved_at_once_is_not_waited_for() {
+        let c = Chrome()
+        let (e, _) = rig(c)
+        let out = e.execute(down, mapping: mapping)
+        #expect(out.ok && c.sleeps == 1 && judged(out).hasSuffix("100 ms"))
+    }
+
+    @MainActor @Test func a_scroll_is_never_refused_for_a_changed_screen_but_a_click_there_is() async {
+        let s = ClientSession(config: SessionConfig())
+        let mapping = Mapping(shotW: 1000, shotH: 1000, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1000, heightPt: 1000, scale: 1))
+        s.history.record(seq: 1, ts: 1, changedRect: [0, 0, 10, 10])
+        s.history.record(seq: 2, ts: 2, changedRect: [0, 0, 1000, 1000])
+        s.latest = mapping
+        var done: [String?] = []
+        s.events.commandDone = { _, o in done.append(o.error) }
+        for line in ["scroll 100 100 0 100", "click 100 100"] {
+            s.queue = [WireCommand(cmdID: line, line: line, frameSeq: 1, mode: "dry-run")]
+            s.pump()
+            for _ in 0..<200 where done.count < (line.hasPrefix("s") ? 1 : 2) { try? await Task.sleep(nanoseconds: 10_000_000) }
+        }
+        #expect(done.count == 2 && done[0] == nil && done[1] == "stale_target")
     }
 }

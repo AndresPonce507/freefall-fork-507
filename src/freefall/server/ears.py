@@ -16,12 +16,11 @@ from .. import reflex
 from ..brain.opening import opening
 from ..elements import ElementTable
 from ..providers import get_provider
-from . import listen
+from . import joins, listen
 from .dispatch import scripted
 from .early import EarlyStart, Started, words
 from .listen import (
     BUTTON_WAIT_S,
-    FIX_S,
     JOIN_S,
     LIVE,
     NO_LEAD,
@@ -42,7 +41,6 @@ from .listen import (
     is_request,
     point_line,
     says_dont,
-    show_joins,
     show_only,
     step,
     stop_words,
@@ -131,7 +129,7 @@ class Ears:
     async def hear(self, uid, text, final, asked=()) -> None:
         if not (isinstance(uid, str) and isinstance(text, str) and isinstance(final, bool)):
             raise TypeError("invalid speech")
-        text = listen.without_where(text)
+        text = listen.without_where(joins.overheard(text, self.s))
         if uid in self.closed:  # after its final, or an utterance that was replaced
             return
         self._dont(uid, text)
@@ -391,7 +389,7 @@ class Ears:
         """A lead-in alone ("I need you to") waits JOIN_S for the rest: Claude would only ask back."""
         if asked or (earlier and earlier.brain) or not listen.cut_off(text):
             return None
-        self.s.claude_ask = listen.hold(self._tail(h, text, parts, earlier), self.s.clock.now())
+        self.s.claude_ask = joins.chain(listen.hold(self._tail(h, text, parts, earlier), self.s.clock.now()), earlier)
         return self.s.claude_ask
 
     def _answer(self, text: str) -> str | None:
@@ -415,22 +413,12 @@ class Ears:
         )
 
     def _join(self, h: Heard, parts: list[str], answered: bool = False) -> Request | None:
-        """The request his words after a pause belong to: still running, or one that asked him something; a correction too."""
-        s, r, said = self.s, self.s.claude_ask, " ".join(parts)
+        """The request his words after a pause belong to; only words that cannot stand alone join it (joins.py)."""
+        s, r = self.s, self.s.claude_ask
         if r is None or h.ran_lines or (s.status == WAITING and not answered):
             return None
-        fix = corrects(said)
-        if not (fix or show_joins(r.text, r.status == "asked", said)):
-            return None  # "show me" and acting words never join; a correction of a "show me" does
-        return r if self._near(h, r, fix) and not self._alone(parts) else None
-
-    def _near(self, h: Heard, r: Request, fix: bool) -> bool:
-        """A correction goes on at any time while the task runs, or FIX_S after it ended; other words only a pause (JOIN_S) later."""
-        if self._busy():
-            return fix or h.t0 - r.started <= JOIN_S
-        if r.ended is None:
-            return False
-        return h.t0 - r.ended <= FIX_S if fix else r.status == "asked" and h.t0 - r.ended <= JOIN_S
+        earlier = joins.joined(r, " ".join(parts), h.t0, self._busy(), JOIN_S)
+        return None if earlier is None or self._alone(parts) else earlier
 
     def _alone(self, parts: list[str]) -> bool:
         """The Mac can do every clause without Claude."""
@@ -495,4 +483,5 @@ class Ears:
             started = None
         carry = earlier.lines() if earlier else ()
         await self.s.start(tail, first=started, ran=(*carry, *h.ran_lines), asked=asked)
+        joins.chain(self.s.claude_ask, earlier)
 

@@ -1,8 +1,10 @@
-"""freefall issues | issues show <id> | issues fixed <id> "<note>"  (each takes --json)."""
+"""freefall issues | issues show <id> | issues fixed <id> "<note>" | issues watch  (each takes --json)."""
 from __future__ import annotations
 
 import json
 import sys
+import time
+from collections.abc import Callable
 from typing import Any
 
 from .issues import (
@@ -19,7 +21,7 @@ from .issues import (
 from .redact import redact
 from .telemetry import RunRecordError, iter_run
 
-USAGE = 'usage: freefall issues [--json] | issues show <id> [--json] | issues fixed <id> "<note>" [--json]'
+USAGE = 'usage: freefall issues [--json] | issues show <id> [--json] | issues fixed <id> "<note>" [--json] | issues watch'
 
 
 def register(sub) -> None:
@@ -69,13 +71,18 @@ def _task(run: str, t: float | None) -> list[str]:
     return out
 
 
+def _seen(path, o: dict[str, Any]) -> dict[str, Any]:
+    """One occurrence, whole: when, why, what he asked, its run record, both pictures, the steps and how long it took."""
+    return {**{k: o.get(k) for k in ("at", "run", "sent", "took")}, **{k: redact(str(o.get(k) or "")) for k in ("why", "asked")}, "screen": screen_of(path, o), "before": screen_of(path, o, "before")}
+
+
 def _show(rows: list[dict[str, Any]], pid: str, as_json: bool) -> int:
     path = default_path()
     found = next((p for p in open_problems(rows) if p["id"] == pid), None)
     if found is None:
         print(f"no open problem {pid}", file=sys.stderr)
         return 1
-    shown = [{**{k: o.get(k) for k in ("at", "kind", "why", "asked", "run")}, "screen": screen_of(path, o),
+    shown = [{**_seen(path, o), "kind": o.get("kind"),
               "steps": _task(o["run"], o["t"] if isinstance(o.get("t"), (int, float)) else None) if o.get("run") and isinstance(o["run"], str) else []}
              for o in found["occurrences"]]
     if as_json:
@@ -88,7 +95,8 @@ def _show(rows: list[dict[str, Any]], pid: str, as_json: bool) -> int:
 
 
 def _list(rows: list[dict[str, Any]], as_json: bool) -> int:
-    problems = [{k: v for k, v in p.items() if k != "occurrences"} for p in open_problems(rows)]
+    path = default_path()
+    problems = [{**{k: v for k, v in p.items() if k != "occurrences"}, "occurrences": [_seen(path, o) for o in p["occurrences"][-5:]]} for p in open_problems(rows)]
     if as_json:
         print(json.dumps(problems))
     for p in [] if as_json else problems:
@@ -99,10 +107,37 @@ def _list(rows: list[dict[str, Any]], as_json: bool) -> int:
     return 0
 
 
+def watch(path, out: Callable[[str], None], wait: Callable[[], bool]) -> None:
+    """One line for each problem that is new since this began, as it is written; `wait` pauses, and says False to stop."""
+    seen, stamp = {p["id"] for p in open_problems(load(path))}, None
+    while wait():
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        if stamp == (stamp := (st.st_mtime_ns, st.st_size)):
+            continue
+        for p in open_problems(load(path)):
+            if p["id"] not in seen:
+                seen.add(p["id"])
+                out(f"{p['id']}  {p['kind']}  {p['app'] or '-'}: {p['why']}")
+
+
+def _pause() -> bool:
+    time.sleep(1)
+    return True
+
+
 def cmd_issues(args) -> int:
     words, as_json, path = args.words, args.json, default_path()
     if not words:
         return _list(load(path), as_json)
+    if words == ["watch"]:
+        try:
+            watch(path, lambda line: print(line, flush=True), _pause)
+        except KeyboardInterrupt:
+            pass
+        return 0
     if words[0] == "show" and len(words) == 2:
         return _show(load(path), words[1], as_json)
     if words[0] == "fixed" and len(words) == 3:

@@ -169,7 +169,7 @@ def step(clause: str, screen: Screen) -> Step | None:
     )
     if found is None:
         return None
-    quiet = found.early and all(harmless(line, screen) for line in found.lines)
+    quiet = found.early and all(harmless(line, screen) for line in found.lines) and not instant.keeps(clause)  # "keep scrolling" waits for the final text
     intent = instant.match(clause, last_scroll=screen.last_scroll, now=screen.now) if found.kind == "instant" else None
     if intent is not None and intent.kind == "scroll" and not intent.dx and found.lines:
         return Step(found.lines, quiet, kind="scroll", dy=intent.dy, first=small_scroll(intent, screen))
@@ -251,6 +251,8 @@ class Request:
     started: float
     ended: float | None = None
     status: str = ""  # how it ended: "done", "asked", ...
+    joined: int = 1  # how many utterances it is made of (joins.py)
+    base: str = ""  # the first of them, when there are more
 
     def lines(self) -> tuple[str, ...]:
         return (*self.ran, *ran_by(self.brain))
@@ -293,7 +295,7 @@ def point_line(text: str, screen: Screen) -> str | None:
 # ------------------------------------------------------------------ words that only say where or how; a sentence not finished
 _NOUN = r"page|article|screen|document|site|p[aá]gina|art[ií]culo|pantalla|documento|sitio"
 _ON = r"(?:on|in|at|en)(?: (?:the|this|that|my|la|el|esta|este))?"  # also what is said so far: "on", "on the"
-_WHERE = rf"(?:{_ON} (?:{_NOUN})|(?:down|up|over) (?:there|here)|please|por favor)"
+_WHERE = rf"(?:{_ON} (?:{_NOUN})|(?:down|up|over) (?:there|here)|please|por favor|until i (?:say )?stop|hasta que (?:diga|te diga) (?:basta|para))"
 _RUN = rf"{_WHERE}(?:[\s,]+{_WHERE})*"
 _TRAIL = re.compile(rf"[\s,]+(?:{_RUN}(?:[\s,]+{_ON})?|{_ON})[\s.!?]*$", re.IGNORECASE)
 _LEAD_IN = re.compile(r"(?:(?:okay|ok|so|um|uh|hey) )*(?:(?:i )?(?:need|want) you to|i(?: would| d)? like you to|(?:can|could|would) you|go ahead and|quiero que|necesito que|puedes|podr[ií]as|so)")
@@ -319,8 +321,8 @@ def instant_at(clause: str, s) -> float | None:
 
 
 def fragment(s, t0: float, ran_at: float | None, text: str) -> bool:
-    """He says only where or how, within JOIN_S of an instant command and with no Claude task since: it belongs to that command."""
-    return s.claude_ask is None and ran_at is not None and t0 - ran_at <= JOIN_S and only_where(text)
+    """He says only where or how, within JOIN_S of an instant command (or while one runs: "until I stop") and with no Claude task since: it belongs to that command."""
+    return s.claude_ask is None and ran_at is not None and (t0 - ran_at <= JOIN_S or bool(s.job and not s.job.done())) and only_where(text)
 
 
 def kind_of(lines: Sequence[str]) -> str:
@@ -405,8 +407,11 @@ def told(ran: Sequence[str]) -> str:
     return " ".join(["Already done while he was still talking, do not repeat it: " + "; ".join(done)] * bool(done) + miss)
 
 
-def unrun(title: str, why: str | None, lines: Sequence[str]) -> Problem | None:
-    """Why lines did not run. An `open` that found no app or folder is no failure to tell him: Claude gets the request, told so."""
+def unrun(title: str, why: str | None, lines: Sequence[str], end: bool = False) -> Problem | None:
+    """Why lines did not run. An `open` that found no app or folder is no failure to tell him: Claude gets the request, told so.
+    `end`: a scroll that kept going found the end of the page, which is how it finishes (keep.py)."""
+    if end:
+        return Problem("end", "")
     if why == CLIENT_WORDS["open_not_found"]:
         return Problem("missing", f"The Mac tried {lines[0]} and {NOT_FOUND}")
     return Problem("instant", f"“{title[:80]}” did not run: {why}"[:300]) if why else None

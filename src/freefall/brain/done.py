@@ -6,6 +6,7 @@ import re
 from ..commands import Command, element_name, element_text
 from ..decide import base as dq
 from ..elements import ElementTable
+from ..overheard import said_not_for_me
 from ..types import Frame
 
 VALUE_CAP = 190  # the client cuts a value at 200 characters: a value this long may have lost the typed end
@@ -67,6 +68,7 @@ class DoneChecks:
 
     _step_nudged = False  # a done is held back once for a step that did nothing: the model may be right
     _refusal: str | None = None  # why the last done was refused without a verdict, told as the reason
+    overheard = False  # it wrote done "not for me" and had done nothing: there was no request to check
 
     async def _app_state(self, frame: Frame) -> str:
         """Element names and values for a step_done question, so a decider
@@ -120,6 +122,9 @@ class DoneChecks:
         return answers[0].probability
 
     async def _verify_done(self, summary: str) -> float | None:
+        if said_not_for_me(summary) and not self._ran:
+            self.overheard = True
+            return 1.0
         await self._settle()  # the done turn may have acted: judge the frame that shows it
         frame = self.ring.newest()
         why = self._app_check()

@@ -83,7 +83,7 @@ extension ClientSession {
 
     func onTaskUpdated(_ env: Envelope) {
         if let t = try? env.payload(TaskUpdated.self) {
-            if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
+            if t.state == "done", !t.ignored, overlay?.model.state != .error { overlay?.model.set(state: .done) }
             events.task(t)
         }
     }
