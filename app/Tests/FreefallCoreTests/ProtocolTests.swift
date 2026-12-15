@@ -62,6 +62,34 @@ import Testing
         #expect(v["c"]?.array?.count == 3)
     }
 
+    @Test func speechMenuAimAndNewFieldsRoundTrip() throws {
+        func roundTrip<T: Codable & Equatable>(_ kind: String, _ value: T) throws -> Bool {
+            let env = Envelope(type: kind, session: "s_1", ts: 1, data: try JSONValue.from(value))
+            return try Envelope.decode(env.encoded()).payload(T.self) == value
+        }
+        let speech = InputSpeech(utterance: "u_12", text: "reply to this email", final: false, pointer: ClientState.Point(x: 1, y: 2))
+        #expect(try roundTrip(EventType.inputSpeech, speech))
+        let menu = AXMenu(app: "Notes", bundle: "com.apple.Notes", items: [
+            AXMenuItem(path: ["File", "New Note"], keys: "cmd+n", enabled: true),
+            AXMenuItem(path: ["File", "Close"], enabled: true),
+        ])
+        #expect(try roundTrip(EventType.axMenu, menu))
+        #expect(try Envelope(type: EventType.axMenu, ts: 1, data: JSONValue.from(menu)).encoded().components(separatedBy: "\"keys\"").count == 2)
+        let create = SessionCreate(displays: [DisplayInfo(id: 1, widthPt: 1512, heightPt: 982, scale: 2, originX: 0, originY: 0)],
+                                   mode: .background, inputBackend: "ax+pid", nonce: "6f1c")
+        #expect(try roundTrip(EventType.sessionCreate, create))
+        let created = SessionCreated(session: "s_1", brain: "freefall/0.2", provider: nil, decider: nil, proof: String(repeating: "0", count: 64), password_apps: ["1password"])
+        #expect(try roundTrip(EventType.sessionCreated, created))
+        let table = AXElements(table: "t1", frameSeq: 7, frame: [1280, 800],
+                               elements: [AXElementInfo(role: "AXButton", title: "Send", x: 1, y: 2, w: 3, h: 4, n: 1, enabled: true, focused: true)],
+                               app: "Notes", bundle: "com.apple.Notes")
+        #expect(try roundTrip(EventType.axElements, table))
+        let aim = try Envelope.decode(#"{"type":"companion.aim","id":"evt_1","session":"s_1","ts":1,"data":{"table":"t3","n":12}}"#)
+        #expect(try aim.payload(CompanionAim.self) == CompanionAim(table: "t3", n: 12))
+        let letGo = try Envelope.decode(#"{"type":"companion.aim","id":"evt_2","session":"s_1","ts":1,"data":{}}"#)
+        #expect(try letGo.payload(CompanionAim.self) == CompanionAim())
+    }
+
     @Test func mediaFrameRoundTripBigEndian() throws {
         let f = MediaFrame(kind: .jpeg, ts: 1350.478, seq: 258, payload: Data([0xFF, 0xD8, 0xFF]))
         let data = f.encoded()

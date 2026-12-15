@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import contextlib
 import uuid
 from io import BytesIO
 
@@ -9,6 +10,7 @@ from ..act.executor import Executor, ExecResult
 from ..brain.loop import Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..issues import scrub
 from ..safety.gate import SafetyGate
 
 
@@ -26,11 +28,39 @@ def target(cmd, frame):
     )
 
 
-def stale(cmd, frame, latest, now):
+def _changes(f):
+    """The `[x, y, w, h]` boxes a frame says changed, [] when none, None when it does not say."""
+    rects = f.meta.get("changed_rects") or None  # [] beside a changed_rect is not "unchanged"
+    if rects is None:
+        rects = f.meta.get("changed_rect")
+        rects = None if rects is None else [] if rects == [] else [rects]
+    return rects if isinstance(rects, list) else None
+
+
+def _touches(rects, box):
+    for r in rects:
+        if not (isinstance(r, list) and len(r) == 4 and all(type(v) is int for v in r)):
+            return True  # unreadable: assume it reaches the click
+        x, y, w, h = r
+        if x < box[2] and x + w > box[0] and y < box[3] and y + h > box[1]:
+            return True
+    return False
+
+
+def _cleared(frame, latest, later, box):
+    """True when every frame after `frame` up to `latest` is present and says its change misses `box`."""
+    later = later or [latest]
+    if [f.seq for f in later] != list(range(frame.seq + 1, latest.seq + 1)):
+        return False
+    return all(r is not None and not _touches(r, box) for r in map(_changes, later))
+
+
+def stale(cmd, frame, latest, later=None):
+    """`later`: every frame after `frame` up to `latest`; their changed boxes can clear the click without decoding pictures."""
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
     point = target(cmd, frame)
-    if not point or latest is frame or now - frame.t <= 1.5:
+    if not point or latest is frame:
         return False
     if (frame.width, frame.height, frame.meta.get("display")) != (
         latest.width,
@@ -43,12 +73,21 @@ def stale(cmd, frame, latest, now):
     x, y = point["x"], point["y"]
     u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
     box = (min(x, u) - 8, min(y, v) - 8, max(x, u) + 9, max(y, v) + 9)
+    if _cleared(frame, latest, later, box):
+        return False
 
     def pixels(f):
         with Image.open(BytesIO(f.jpeg)) as im:
             return im.crop(box).tobytes()
 
     return pixels(frame) != pixels(latest)
+
+
+ASK_S = 60  # a waiting question
+AUTO_S = 4  # a countdown he can stop
+AUTO_SLACK_S = 6  # the app gives up after 9 s in all (BuddyModel.runCountdown); this wait must outlast it
+NO_ANSWER = "I didn't do it, because you didn't answer."
+NOT_SHOWN = "I didn't do it, because the countdown never finished on your screen."
 
 
 class WireGate(SafetyGate):
@@ -75,18 +114,31 @@ class WireGate(SafetyGate):
     async def ask(self, cmd, verdict):
         s = self.s
         key = uuid.uuid4().hex
+        auto = verdict.auto
         await s.label("Waiting for you")
         approved = await s.request(
             key,
             "confirm.request",
-            60,
+            AUTO_S + AUTO_SLACK_S if auto else ASK_S,
             confirm_id=key,
             cmd_id=s.cmd_id,
             summary=describe_command(cmd) + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
-            countdown_s=60,
+            countdown_s=AUTO_S if auto else ASK_S,
+            **({"auto": True} if auto else {}),
         )
+        if approved is None:
+            self.tell("no_answer", cmd, verdict.reason)
+            await s.emit("say", text=NOT_SHOWN if auto else NO_ANSWER)
         await s.label("Working")
         return approved is True
+
+    def tell(self, kind, cmd, reason):
+        """One event for the list of what failed (issues.py); it never changes what the request does."""
+        typed = cmd.args.get("text") if cmd.verb in ("type", "el_type") else None
+        if (log := self.s.telemetry) is None:
+            return
+        with contextlib.suppress(Exception):
+            log.event("refusal", kind=kind, reason=scrub(reason or "no reason given", typed or ""))
 
     async def finalize(self, cmd, v):
         v = self.ordered_verdict(cmd, v)
@@ -98,7 +150,10 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
-        return await super().finalize(cmd, v)
+        v = await super().finalize(cmd, v)
+        if v.action == "deny" and not v.reason.endswith("(not confirmed)"):
+            self.tell("refused", cmd, v.reason)
+        return v
 
 
 class DryRunOnly(ValueError):
@@ -112,6 +167,9 @@ class DryRunOnly(ValueError):
 
 
 SCRIPTED_VENDORS = {"fake"}
+MAX_ANSWER = 2000  # the most of a client's answer the brain reads
+RETRIES = 2  # failed steps in a row Claude may work around before the task ends
+REFUSED = ("dry_run_only", "mode_unavailable", "guide_mode")  # retrying would only be refused again
 
 
 def scripted(spec: str | None) -> bool:
@@ -120,17 +178,22 @@ def scripted(spec: str | None) -> bool:
 
 
 class WireSink(Executor):
-    def __init__(self, session, scripted=False):
+    guide = False  # this one request only shows (point, circle), whatever the session's mode
+
+    def __init__(self, session, scripted=False, guide=False):
         super().__init__(DryRunBackend(), session.clock)
         self.s = session
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted
+        self.guide = guide
 
     async def execute(self, cmd, frame):
         s = self.s
+        if cmd.verb == "named":
+            return ExecResult(cmd, error="unbound name")
         if self.scripted and not s.scripted_ok(s.mode):
             return ExecResult(cmd, error="dry_run_only")
-        if s.mode == "guide" and cmd.verb not in GUIDE_VERBS:
+        if (s.mode == "guide" or self.guide) and cmd.verb not in GUIDE_VERBS:
             # The brain refuses these first; this holds even if a caller skips it.
             return ExecResult(cmd, error="guide_mode: Guide never acts")
         if cmd.verb == "say":
@@ -143,7 +206,8 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
-        if stale(cmd, frame, s.ring.newest(), s.clock.now()):
+        newest = s.ring.newest()
+        if stale(cmd, frame, newest, [f for f in s.ring.latest(s.cfg.ring_size) if f.seq > frame.seq]):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
             await s.emit(
@@ -164,7 +228,11 @@ class WireSink(Executor):
             # The client resolves #N in this table and re-reads the element.
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
         await s.label("Working")
-        reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
+        s.posting = cmd.raw
+        try:
+            reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
+        finally:
+            s.posting = None
         if not reply or reply.get("ok") is not True:
             return ExecResult(
                 cmd, error=(reply or {}).get("error") or "no acknowledgement"
@@ -173,10 +241,13 @@ class WireSink(Executor):
             s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
             s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
-        return ExecResult(cmd, posted_t=s.clock.now())
+        answer = (reply.get("observed") or {}).get("reply") if cmd.verb == "file_find" else None
+        return ExecResult(cmd, posted_t=s.clock.now(), answer=answer[:MAX_ANSWER] if isinstance(answer, str) else None)
 
 
 class SessionBrain(Brain):
+    failed_in_row = 0
+
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
         another app is in front, or before the first report."""
@@ -185,8 +256,8 @@ class SessionBrain(Brain):
 
     async def _dispatch(self, cmd, timing, frame, assessment=None):
         if cmd.verb == "point" or self.refuses(cmd):
-            # Not sent to the client: the pointer lane returns lines, and each
-            # one comes back through this method (cmd id, gate, client ack).
+            # Not sent to the client: pointer lines come back through this method
+            # (cmd id, gate, client ack).
             # Guide mode refuses acting lines before they get a command id.
             return await Brain._dispatch(self, cmd, timing, frame, assessment)
         s = self.executor.s
@@ -205,12 +276,24 @@ class SessionBrain(Brain):
         error = timing.extra.get("error")
         if error or timing.extra.get("verdict") == "deny":
             self._done_summary = None
-            self.interrupt("command rejected")
-            if error == "stale_target":
-                if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
-                    self.killswitch.trigger("no fresh frame")
-            else:
-                self.killswitch.trigger("command failed or denied")
+            await self._failed(cmd, error, frame)
+        elif cmd.verb in MUTATING:
+            self.failed_in_row = 0
+
+    async def _failed(self, cmd, error, frame):
+        if not error or error.startswith(REFUSED):
+            self.killswitch.trigger("command failed or denied")
+            return
+        self.failed_in_row += 1
+        if self.failed_in_row > RETRIES:
+            self.killswitch.trigger(f"{self.failed_in_row} steps failed in a row, the last: {error}")
+            return
+        stale = error == "stale_target"
+        self.feedback = [f for f in self.feedback if not f.endswith(f" failed: {error}")]  # told once, below
+        self.interrupt("The screen changed before that click; it did not run." if stale
+                       else f"{cmd.as_written} failed ({error}); the rest of that turn did not run.")
+        if stale and not await self.executor.s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
+            self.killswitch.trigger("no fresh frame")
 
     async def report(self, timing):
         c = timing.clocks()
@@ -262,6 +345,8 @@ class SessionBrain(Brain):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
         for i, cmd in enumerate(commands, 1):
+            if cmd.verb == "named" and (cmd := await self._bind(cmd)) is None:
+                break  # a remembered name that is not on the screen: the caller says why it stopped
             t = self.clock.now()
             await self._dispatch(
                 cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame

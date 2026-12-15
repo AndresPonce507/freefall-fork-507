@@ -19,7 +19,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let popover = NSPopover()
     var windows: [String: NSWindow] = [:]
     var hotkey: Hotkey?
+    var talkKey = TalkKey()
     private var indicatorObserver: AnyCancellable?
+    let pointer = Pointer(system: .live, file: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Freefall/pointer-arrow.json"))
+    private var meterObservers: [AnyCancellable] = []
 
     /// An accessory app shows no menu bar, but AppKit still finds the editing shortcuts
     /// (Cmd+V, Cmd+C, Cmd+A, Cmd+Z) through the main menu's key equivalents. Without one,
@@ -52,60 +56,98 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         item.button?.target = self
         item.button?.action = #selector(togglePopover)
         item.button?.setAccessibilityLabel("Freefall")
-        item.button?.toolTip = "Freefall: hold \(Freefall.talkShortcut) to talk"
+        item.button?.toolTip = "Freefall: press \(Freefall.talkShortcut) to talk, press it again to stop"
         statusItem = item
 
         popover.behavior = .transient
         popover.delegate = self
         popover.contentViewController = NSHostingController(rootView: PopoverView(
-            state: state, openSettings: { [weak self] in self?.show("settings") }, openHistory: { [weak self] in self?.show("history") }))
+            state: state, openSettings: { [weak self] in self?.show("settings") }, openHistory: { [weak self] in self?.show("history") },
+            closePopover: { [weak self] in self?.popover.performClose(nil) }))
 
-        state.overlay.model.visible = state.showBuddy
-        state.overlay.model.followPointer = state.followCursor
+        pointer.off()  // a swap left by a crash
+        state.overlay.model.companion = false
         state.overlay.show()
-        indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
-            .combineLatest(state.$label, state.$listening)
+        indicatorObserver = state.$status.combineLatest(state.$captureMode, state.$privateApp)
+            .combineLatest(state.$label, state.$listening, state.$pointerIcon)
             .sink { [weak self] _ in
                 // Published emits before the properties are set.
                 DispatchQueue.main.async { self?.refreshIndicator() }
             }
+        meterObservers = [
+            state.$provider.removeDuplicates().sink { [weak self] _ in  // also fires at launch
+                DispatchQueue.main.async { PlanMeter.shared.providerChanged(); self?.refreshIndicator() }
+            },
+            PlanMeter.shared.objectWillChange.sink { [weak self] _ in DispatchQueue.main.async { self?.refreshIndicator() } },
+            state.$label.removeDuplicates().scan((BuddyState.idle, BuddyState.idle)) { ($0.1, $1) }.sink {
+                if PlanMeter.endsTask(from: $0.0, to: $0.1) { PlanMeter.shared.taskEnded() }
+            },
+        ]
         state.showDisclosure = { [weak self] in
             guard let self, self.windows["onboarding"]?.isVisible != true else { return }
             self.show("disclosure")
         }
 
-        hotkey = Hotkey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey),
-                        down: { [weak self] in self?.state.startListening() },
-                        up: { [weak self] in self?.state.stopListening() })
+        hotkey = Hotkey(keyCode: UInt32(kVK_ANSI_R), modifiers: UInt32(cmdKey),
+                        down: { [weak self] in self?.talkKeyDown() },
+                        up: { [weak self] in self?.talkKeyUp() })
         if !state.onboarded { show("onboarding") } else { state.connect() }
+        state.talk.prepareMic()  // so the first word is not cut
     }
 
     func applicationWillTerminate(_ n: Notification) {
+        pointer.off()
         state.session?.close()
-        state.brain.stop()  // only stops a brain this app started
+        HistoryStore.save(state.tasks)
+        PlanMeter.removeScratch()
+        state.issues.flush()  // a failure just before quitting still lands
+        state.brain.shutdown()  // only stops a brain this app started, and never starts one again
     }
 
-    /// "Screen → OpenAI" next to the icon while frames stream, with the full
-    /// sentence as tooltip and accessibility label; the bare icon otherwise.
+    /// "42% Screen → Anthropic" next to the icon while frames stream (the Claude plan's use first, even when Freefall is off),
+    /// with the full sentences as tooltip and accessibility label; the bare icon otherwise.
     func refreshIndicator() {
         guard let item = statusItem, let b = item.button else { return }
         let activity = state.menuBarActivity
         b.image = StatusIcon.image(running: activity.isActive)
+        if state.pointerIcon && activity.isActive { pointer.on() } else { pointer.off() }
         let label = activity.displayLabel
         let word = label == .idle ? "" : ", \(label.word)"
+        let meter = PlanMeter.shared.shown()
+        let use = meter.map { " " + $0.sentence(at: Date()) } ?? ""
         if state.status == .connected {
             item.length = NSStatusItem.variableLength
             b.imagePosition = .imageLeading
-            b.title = " " + state.menuBarTitle
-            b.toolTip = "\(state.sendingText). Hold \(Freefall.talkShortcut) to talk."
-            b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)")
+            b.title = PlanUse.barTitle(meter, rest: state.menuBarTitle)
+            b.toolTip = "\(state.sendingText). Press \(Freefall.talkShortcut) to talk, press it again to stop.\(use)"
+            b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)\(use)")
         } else {
-            item.length = NSStatusItem.squareLength
-            b.title = ""
-            b.imagePosition = .imageOnly
-            b.toolTip = "Freefall: hold \(Freefall.talkShortcut) to talk. Not sending anything."
-            b.setAccessibilityLabel("Freefall\(word)")
+            item.length = meter == nil ? NSStatusItem.squareLength : NSStatusItem.variableLength
+            b.title = PlanUse.barTitle(meter, rest: nil)
+            b.imagePosition = meter == nil ? .imageOnly : .imageLeading
+            b.toolTip = "Freefall: press \(Freefall.talkShortcut) to talk, press it again to stop. Not sending anything.\(use)"
+            b.setAccessibilityLabel("Freefall\(word)\(use)")
         }
+    }
+
+    /// ⌘R went down. TalkKey decides; this only carries out the answer.
+    func talkKeyDown() {
+        guard !OwnShortcut.isOwn() else { return }  // a ⌘R Freefall pressed for the app in front
+        let now = ProcessInfo.processInfo.systemUptime
+        let working = TalkKey.working(tasks: state.tasks, session: state.brainSession,
+                                      connected: state.status == .connected, stopped: state.session?.stopped ?? false)
+        switch talkKey.down(at: now, listening: state.listening, working: working, asking: state.overlay.model.confirm != nil) {
+        case .startListening: state.startListening()
+        case .stopListening: state.stopListening()
+        case .stopEverything: state.stop()
+        case .nothing: break
+        }
+    }
+
+    /// ⌘R went up. Only a hold that started listening ends it here.
+    func talkKeyUp() {
+        guard !OwnShortcut.isOwn() else { return }
+        if talkKey.up(at: ProcessInfo.processInfo.systemUptime) == .stopListening { state.stopListening() }
     }
 
     @objc func togglePopover() {

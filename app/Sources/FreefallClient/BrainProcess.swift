@@ -3,12 +3,9 @@ import Foundation
 import FreefallCore
 
 /// Starts the local brain when nothing listens on the brain port, and stops it
-/// when the app quits. Keys come in as environment variables for the child
-/// only (never arguments, files, logs or the WebSocket), and are read from the
-/// Keychain only when this class starts or checks its own brain: a brain
-/// someone else runs never gets them. Output goes to
-/// ~/Library/Logs/Freefall/brain.log. The child exits when the app goes away
-/// (its stdin closes), so a crash never leaves a brain with stale keys behind.
+/// when the app quits. No key is read or handed over: the brain thinks with the
+/// Claude plan. Output goes to ~/Library/Logs/Freefall/brain.log. The child
+/// exits when the app goes away (its stdin closes), so a crash never leaves one behind.
 public final class BrainProcess {
     public enum Outcome: Equatable {
         case alreadyRunning  // someone else's brain answered; we use it as is
@@ -16,9 +13,20 @@ public final class BrainProcess {
         case failed(String)  // plain words for the UI
     }
 
+    /// Our brain ended on its own (a crash, a kill from outside), not because this class stopped it.
+    /// `lastLine` is the last line of its output, tokens removed. Called once, on the main queue.
+    public struct Exit: Equatable { public let lastLine: String }
+    public var onExit: ((Exit) -> Void)?
+
     public private(set) var process: Process?
+    private var launch: Launch?
+    private var retired = false
     public private(set) var spec: String?
-    private(set) var keysPrint: Int?
+    /// What the brain we started must prove it holds. Handed over in its environment only.
+    private(set) var token: String?
+    /// The token to ask for: ours while our brain still runs, else one nobody holds. A program
+    /// that listens on the port, or that read a dead brain's token from its environment, never passes.
+    public var proofToken: String { (running ? token : nil) ?? BrainProof.makeToken() }
     private var stdinPipe: Pipe?
     public var startTimeout: TimeInterval = 25
     /// Overrides for tests; the app uses the defaults.
@@ -53,6 +61,30 @@ public final class BrainProcess {
 
     public init() {}
 
+    /// Tells one launch's end apart from a stop on purpose, and from a failed start (that one is
+    /// reported through `Outcome`): it reports only once armed, which happens when the start succeeded.
+    private final class Launch {
+        let secrets: [String]
+        private let lock = NSLock()
+        private var armed = false, quiet = false, ended = false, told = false
+        init(secrets: [String]) { self.secrets = secrets }
+        private func due() -> Bool {
+            guard armed, !quiet, ended, !told else { return false }
+            told = true
+            return true
+        }
+        func processEnded() -> Bool { lock.withLock { ended = true; return due() } }
+        func arm() -> Bool { lock.withLock { armed = true; return due() } }
+        func silence() { lock.withLock { quiet = true } }
+    }
+
+    private func report(_ l: Launch) {
+        let tail = BrainLaunch.redact(logTail(), secrets: l.secrets)
+        let last = tail.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty } ?? ""
+        let exit = Exit(lastLine: String(last.prefix(160)))
+        DispatchQueue.main.async { [weak self] in self?.onExit?(exit) }
+    }
+
     public var running: Bool { process?.isRunning == true }
 
     /// True when something accepts TCP connections on host:port.
@@ -72,32 +104,26 @@ public final class BrainProcess {
 
     /// Make sure a brain answers at `brainURL`. Starts one with `providerSpec`
     /// when the URL is local and nothing listens; restarts our own child when
-    /// the spec or a key changed. `keys` (the Keychain read) is called only for
-    /// a brain this object starts or already owns. Calls `done` on the main queue.
-    public func ensure(brainURL: String, providerSpec: String, keys: @escaping () -> [String: String],
-                       done: @escaping (Outcome) -> Void) {
+    /// the spec changed. Calls `done` on the main queue.
+    public func ensure(brainURL: String, providerSpec: String, done: @escaping (Outcome) -> Void) {
         guard let ep = BrainLaunch.localEndpoint(brainURL) else {
             DispatchQueue.main.async { done(.alreadyRunning) }  // remote brain: not ours to start
             return
         }
         queue.async { [self] in
-            var current: [String: String]?
-            if running {
-                let k = keys()
-                current = k
-                if spec != providerSpec || keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
-            }
+            if running && spec != providerSpec { stopNow() }
             if Self.listening(host: ep.host, port: ep.port) {
                 let mine = running
                 DispatchQueue.main.async { done(mine ? .started : .alreadyRunning) }
                 return
             }
-            let outcome = start(host: ep.host, port: ep.port, providerSpec: providerSpec, keys: current ?? keys())
+            let outcome = start(host: ep.host, port: ep.port, providerSpec: providerSpec)
             DispatchQueue.main.async { done(outcome) }
         }
     }
 
-    func start(host: String, port: Int, providerSpec: String, keys: [String: String]) -> Outcome {
+    func start(host: String, port: Int, providerSpec: String) -> Outcome {
+        guard !retired else { return .failed("Freefall is closing.") }
         let cmd: BrainLaunch.Command
         do {
             cmd = try BrainLaunch.command(
@@ -110,13 +136,20 @@ public final class BrainProcess {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: cmd.executable)
         p.arguments = cmd.arguments
-        p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys)
+        let fresh = BrainProof.makeToken()  // new for every start, so a restarted brain is never mistaken for the old one
+        var env = BrainLaunch.childEnvironment(base: baseEnvironment)
+        env["FREEFALL_APP_TOKEN"] = fresh
+        p.environment = env
         let log = logURL
-        // Owner-only log (0600): it never holds keys, but it holds what the brain said.
+        // Owner-only log (0600): it holds what the brain said.
         FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
         if let h = try? FileHandle(forWritingTo: log) {
             p.standardOutput = h
             p.standardError = h
+        }
+        let launched = Launch(secrets: [fresh])
+        p.terminationHandler = { [weak self] _ in
+            if launched.processEnded() { self?.report(launched) }
         }
         let pipe = Pipe()  // we keep the write end; it closes when this app exits
         p.standardInput = pipe
@@ -126,16 +159,21 @@ public final class BrainProcess {
             return .failed("Could not start the brain (\(cmd.executable)): \(error.localizedDescription)")
         }
         process = p
+        launch?.silence()  // a late exit of the older launch must not stop this one
+        launch = launched
         spec = providerSpec
-        keysPrint = BrainLaunch.fingerprint(keys)
+        token = fresh
         stdinPipe = pipe
         let deadline = Date().addingTimeInterval(startTimeout)
         while Date() < deadline {
-            if Self.listening(host: host, port: port) { return .started }
+            if Self.listening(host: host, port: port) {
+                if launched.arm() { report(launched) }
+                return .started
+            }
             if !p.isRunning { break }
             Thread.sleep(forTimeInterval: 0.2)
         }
-        let tail = BrainLaunch.redact(logTail(), secrets: Array(keys.values))
+        let tail = BrainLaunch.redact(logTail(), secrets: [fresh])
         stopNow()
         return .failed(BrainLaunch.explain(logTail: tail, port: port))
     }
@@ -154,6 +192,8 @@ public final class BrainProcess {
 
     func stopNow() {
         guard let p = process else { return }
+        launch?.silence()
+        launch = nil
         if p.isRunning {
             p.terminate()
             let deadline = Date().addingTimeInterval(3)
@@ -164,9 +204,12 @@ public final class BrainProcess {
         stdinPipe = nil
         process = nil
         spec = nil
-        keysPrint = nil
+        token = nil
     }
 
     /// Stop the brain we started (no-op for a brain someone else runs).
     public func stop() { queue.sync { stopNow() } }
+
+    /// The app is quitting: stop the brain, and never start one again, even for a start already queued.
+    public func shutdown() { queue.sync { retired = true; stopNow() } }
 }

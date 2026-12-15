@@ -1,0 +1,195 @@
+import ApplicationServices
+import Foundation
+import FreefallCore
+
+extension Executor {
+    /// What focusing a field needs, so the caret rule runs without a real field.
+    struct FocusTarget {
+        var setFocused: () -> Bool
+        var valueLength: () -> Int?
+        var setSelection: (CFRange) -> Bool
+
+        init(setFocused: @escaping () -> Bool, valueLength: @escaping () -> Int?, setSelection: @escaping (CFRange) -> Bool) {
+            self.setFocused = setFocused
+            self.valueLength = valueLength
+            self.setSelection = setSelection
+        }
+
+        init(_ node: AXNode) {
+            setFocused = { node.set(kAXFocusedAttribute, kCFBooleanTrue) }
+            valueLength = { node.isText && !node.isSecure ? node.value.map { ($0 as NSString).length } : nil }
+            setSelection = { range in
+                var r = range
+                return AXValueCreate(.cfRange, &r).map { node.set(kAXSelectedTextRangeAttribute, $0) } ?? false
+            }
+        }
+    }
+
+    /// AppKit selects a field's whole text when it takes focus, so typing would replace it: park the caret at the end.
+    static func focusAtEnd(_ f: FocusTarget) -> Bool {
+        guard f.setFocused() else { return false }
+        if let n = f.valueLength() { _ = f.setSelection(CFRange(location: n, length: 0)) }
+        return true
+    }
+
+    /// The field typing goes to: the focused one, or a remembered one that still has the focus.
+    static func typingField<N>(focused: N?, remembered: N?, isText: (N) -> Bool, hasFocus: (N) -> Bool) -> N? {
+        if let f = focused, isText(f) { return f }
+        if let r = remembered, isText(r), hasFocus(r) { return r }
+        return nil
+    }
+
+    /// Performs an AX action. An answer that only came late may have landed, so it counts as sent (never redone as a click).
+    static func pressed(_ n: AXNode, _ action: String) -> [String: String]? {
+        let result = n.perform(action)
+        guard result == .success || result == .cannotComplete else { return nil }
+        return result == .success ? n.summary : n.summary.merging(["unconfirmed": "true"]) { a, _ in a }
+    }
+
+    /// Press a button-like element, or focus a text element.
+    func axClick(_ hit: AXNode, planned: [OSEvent], cursor: CGPoint) -> ExecOutcome? {
+        var node: AXNode? = hit
+        for _ in 0..<4 {
+            guard let n = node else { break }
+            if n.isText {
+                let t = clock.now()
+                guard Self.focusAtEnd(FocusTarget(n)) else { return nil }
+                lastFocused = n
+                var obs = n.summary
+                obs["focused"] = String(AXNode.application(pid: n.pid).focused.map { CFEqual($0.element, n.element) } ?? false)
+                return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: obs, planned: planned, cursor: cursor)
+            }
+            if AXNode.pressRoles.contains(n.role), n.actions.contains(kAXPressAction) {
+                let t = clock.now()
+                guard let obs = Self.pressed(n, kAXPressAction) else { return nil }
+                return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: obs, planned: planned, cursor: cursor)
+            }
+            node = n.parent
+        }
+        return nil
+    }
+
+    /// Testable seam for `axType`: wraps the AX attributes of one focused text field.
+    struct AXTextField {
+        var isSecure: Bool
+        var readValue: () -> String?
+        var isSettable: (String) -> Bool
+        var set: (String, String) -> Bool
+        var summary: () -> [String: String]
+        /// Walks the parents over IPC, so it runs only when step 2 needs it.
+        var inWebArea: () -> Bool
+
+        init(_ node: AXNode) {
+            isSecure = node.isSecure
+            inWebArea = { TypingPlan.isWeb(focused: node, pid: node.pid) }
+            readValue = { node.value }
+            isSettable = { node.isSettable($0) }
+            set = { node.set($0, $1 as CFString) }
+            summary = { node.summary }
+        }
+
+        init(isSecure: Bool = false, readValue: @escaping () -> String?, isSettable: @escaping (String) -> Bool,
+             set: @escaping (String, String) -> Bool, summary: @escaping () -> [String: String] = { ["role": "AXTextArea"] },
+             inWebArea: @escaping () -> Bool = { false })
+        {
+            self.inWebArea = inWebArea
+            self.isSecure = isSecure
+            self.readValue = readValue
+            self.isSettable = isSettable
+            self.set = set
+            self.summary = summary
+        }
+    }
+
+    static func normalizeAXText(_ s: String) -> String {
+        s.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\u{00A0}", with: " ")
+    }
+
+    static func occurrenceCount(of needle: String, in haystack: String) -> Int {
+        guard !needle.isEmpty else { return 0 }
+        var count = 0
+        var start = haystack.startIndex
+        while let range = haystack.range(of: needle, range: start..<haystack.endIndex) {
+            count += 1
+            start = range.upperBound
+        }
+        return count
+    }
+
+    /// True when `after` reflects inserting `text` into `before`, allowing
+    /// editor normalization (e.g. Electron/Chromium `contenteditable` reporting
+    /// `"\n"` when empty and `text + "\n"` after insert, or NBSP spaces).
+    static func didAXInsert(_ text: String, before: String, after: String, requireCountIncrease: Bool) -> Bool {
+        let normText = normalizeAXText(text)
+        guard !normText.isEmpty else { return false }
+        let normBefore = normalizeAXText(before)
+        let normAfter = normalizeAXText(after)
+        guard normAfter != normBefore, normAfter.contains(normText) else { return false }
+        if requireCountIncrease && normBefore.contains(normText) {
+            return occurrenceCount(of: normText, in: normAfter) > occurrenceCount(of: normText, in: normBefore)
+        }
+        return true
+    }
+
+    func waitForAXInsert(_ text: String, before: String, field: AXTextField, requireCountIncrease: Bool) -> String? {
+        let stepUs: useconds_t = 10_000  // 10 ms
+        let maxPolls = max(0, Int((axTypeSettleTimeout * 1000 / 10).rounded()))
+        for attempt in 0...maxPolls {
+            let after = field.readValue() ?? ""
+            if Self.didAXInsert(text, before: before, after: after, requireCountIncrease: requireCountIncrease) {
+                return after
+            }
+            if attempt < maxPolls { axTypeSleep(stepUs) }
+        }
+        return nil
+    }
+
+    /// Insert text into the focused text element of the app.
+    func axType(_ text: String, app: AXNode, planned: [OSEvent]) -> ExecOutcome? {
+        let remembered = lastFocused.flatMap { $0.pid == app.pid ? $0 : nil }
+        guard let node = Self.typingField(focused: app.focused, remembered: remembered, isText: { $0.isText },
+                                          hasFocus: { ($0.attr(kAXFocusedAttribute) as? Bool) == true }) else { return nil }
+        return axType(text, field: AXTextField(node), planned: planned)
+    }
+
+    func axType(_ text: String, field: AXTextField, planned: [OSEvent]) -> ExecOutcome? {
+        guard !text.isEmpty else { return nil }
+        let before = field.readValue() ?? ""
+        // 1) Replace the selection (inserts at the caret, like typing).
+        if let out = axWrite(kAXSelectedTextAttribute, text, text: text, before: before, field: field, via: "ax-insert",
+                             requireCountIncrease: false, planned: planned) { return out }
+        return axSetValue(text, before: before, field: field, planned: planned)
+    }
+
+    /// One AX write. A late reply still counts when the text shows up, so it is never typed a second time.
+    func axWrite(_ attribute: String, _ value: String, text: String, before: String, field: AXTextField, via: String,
+                 requireCountIncrease: Bool, planned: [OSEvent]) -> ExecOutcome? {
+        guard field.isSettable(attribute) else { return nil }
+        let t = clock.now()
+        let sent = field.set(attribute, value)
+        if field.isSecure {
+            return sent ? ExecOutcome(ok: true, via: via, postedAt: t, observed: field.summary(), planned: planned) : nil
+        }
+        guard let after = waitForAXInsert(text, before: before, field: field, requireCountIncrease: requireCountIncrease) else { return nil }
+        var obs = field.summary()
+        obs["value"] = after
+        return ExecOutcome(ok: true, via: via, postedAt: t, observed: obs, planned: planned)
+    }
+
+    /// Return confirms and Escape cancels the focused element when it supports it.
+    func axPress(_ key: String, app: AXNode, planned: [OSEvent]) -> ExecOutcome? {
+        guard let f = app.focused else { return nil }
+        let action: String
+        switch key {
+        case "return": action = kAXConfirmAction
+        case "escape": action = kAXCancelAction
+        default: return nil
+        }
+        guard f.actions.contains(action) else { return nil }
+        let t = clock.now()
+        guard let obs = Self.pressed(f, action) else { return nil }
+        return ExecOutcome(ok: true, via: "ax-confirm", postedAt: t, observed: obs, planned: planned)
+    }
+}

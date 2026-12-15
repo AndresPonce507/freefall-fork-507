@@ -43,11 +43,5 @@ public enum Displays {
         }
     }
 
-    /// Quartz global (top-left origin) -> AppKit global (bottom-left of the main screen).
-    public static func toAppKit(_ p: CGPoint) -> CGPoint {
-        let mainH = CGDisplayBounds(CGMainDisplayID()).height
-        return CGPoint(x: p.x, y: mainH - p.y)
-    }
-
     public static var pointer: CGPoint { CGEvent(source: nil)?.location ?? .zero }
 }

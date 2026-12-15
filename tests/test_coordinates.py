@@ -109,19 +109,13 @@ def test_pixels_without_frame_size_still_parse():
 
 # ---------------------------------------------------------- conventions
 def test_provider_conventions():
-    cfg = Config()
-    assert coordinate_space(get_provider("gemini:gemini-3.1-flash-lite", cfg)) == NORM1000
-    assert coordinate_space(get_provider("openrouter:google/gemini-3.1-flash-lite", cfg)) == NORM1000
-    assert coordinate_space(get_provider("openrouter:anthropic/claude-haiku-5-5", cfg)) == PIXELS
-    assert coordinate_space(get_provider("ollama:qwen2.5vl", cfg)) == PIXELS
-    assert coordinate_space(get_provider("gemini-computer-use:gemini-3-computer-use", cfg)) == PIXELS
-    assert coordinate_space(FakeProvider()) == PIXELS
+    plan = get_provider("claude-plan:", Config())
+    assert coordinate_space(plan) == PIXELS and coordinate_space(FakeProvider()) == PIXELS
     # Config override wins; "auto" defers to the provider.
-    gem = get_provider("openrouter:google/gemini-3.1-flash-lite", cfg)
-    assert coordinate_space(gem, "pixels") == PIXELS
-    assert coordinate_space(gem, "auto") == NORM1000
+    assert coordinate_space(plan, "norm1000") == NORM1000
+    assert coordinate_space(plan, "auto") == PIXELS
     with pytest.raises(ValueError):
-        coordinate_space(gem, "percent")
+        coordinate_space(plan, "percent")
 
 
 def test_prompt_names_the_grid_only_for_grid_models():

@@ -107,5 +107,5 @@ def test_windows_cannot_disable_live_hooks(monkeypatch, capsys):
 
     monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(cli, "_run_async", lambda *_: pytest.fail("unexpected live input"))
-    assert cli.main(["run", "--live", "--yes-live", "--provider", "ollama:test", "--no-tap"]) == 2
+    assert cli.main(["run", "--live", "--yes-live", "--provider", "claude-plan", "--no-tap"]) == 2
     assert "requires the Esc" in capsys.readouterr().out

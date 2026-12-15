@@ -6,7 +6,7 @@ import Testing
 /// decodes into the Swift type the spec names for it (`x-swift`), and client
 /// payloads the app builds encode only keys the spec knows.
 /// tests/test_protocol_spec.py checks the same file against the brain and the
-/// field lists in Protocol.swift.
+/// field lists in Protocol*.swift.
 @Suite struct ProtocolSpecTests {
     static func specURL() throws -> URL {
         var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -32,7 +32,6 @@ import Testing
         "ConfirmReply": { _ = try JSONDecoder().decode(ConfirmReply.self, from: $0) },
         "ClientState": { _ = try JSONDecoder().decode(ClientState.self, from: $0) },
         "FrameMeta": { _ = try JSONDecoder().decode(FrameMeta.self, from: $0) },
-        "LiveStart": { _ = try JSONDecoder().decode(LiveStart.self, from: $0) },
         "AXElementInfo": { _ = try JSONDecoder().decode(AXElementInfo.self, from: $0) },
         "AXResult": { _ = try JSONDecoder().decode(AXResult.self, from: $0) },
         "AXElements": { _ = try JSONDecoder().decode(AXElements.self, from: $0) },
@@ -47,10 +46,12 @@ import Testing
         "TaskUpdated": { _ = try JSONDecoder().decode(TaskUpdated.self, from: $0) },
         "ClockReport": { _ = try JSONDecoder().decode(ClockReport.self, from: $0) },
         "ErrorEvent": { _ = try JSONDecoder().decode(ErrorEvent.self, from: $0) },
-        "LiveState": { _ = try JSONDecoder().decode(LiveState.self, from: $0) },
-        "LiveTranscript": { _ = try JSONDecoder().decode(LiveTranscript.self, from: $0) },
-        "LiveActivity": { _ = try JSONDecoder().decode(LiveActivity.self, from: $0) },
         "AXQuery": { _ = try JSONDecoder().decode(AXQuery.self, from: $0) },
+        "InputSpeech": { _ = try JSONDecoder().decode(InputSpeech.self, from: $0) },
+        "InputTextAppend": { _ = try JSONDecoder().decode(InputTextAppend.self, from: $0) },
+        "AXMenu": { _ = try JSONDecoder().decode(AXMenu.self, from: $0) },
+        "AXMenuItem": { _ = try JSONDecoder().decode(AXMenuItem.self, from: $0) },
+        "CompanionAim": { _ = try JSONDecoder().decode(CompanionAim.self, from: $0) },
     ]
 
     @Test func everySpecExampleDecodesIntoItsSwiftType() throws {
@@ -66,6 +67,13 @@ import Testing
         }
         #expect(decoded >= 25)
         #expect(Set(defs.values.compactMap { $0["x-swift"] as? String }) == Set(Self.decoders.keys))
+    }
+
+    @Test func protocolHasNoLiveEvents() throws {
+        let spec = try JSONSerialization.jsonObject(with: Data(contentsOf: Self.specURL())) as? [String: Any]
+        let events = try Self.defs().values.flatMap { $0["x-events"] as? [String] ?? [] }
+        #expect(!events.contains { $0.hasPrefix("live.") })
+        #expect(!(spec?["x-capabilities"] as? [String] ?? []).contains("live") && !Freefall.capabilities.contains("live"))
     }
 
     @Test func clientPayloadsEncodeOnlySpecKeys() throws {
@@ -85,7 +93,7 @@ import Testing
         let meta = FrameMeta(seq: 1, width: 2, height: 3, display: 1, scale: 2, changedRect: [], region: [0, 0, 1, 1], windows: 1)
         #expect(try keys(meta).isSubset(of: known("FrameMeta")))
         let el = AXElementInfo(role: "AXButton", title: "Go", x: 1, y: 2, w: 3, h: 4, n: 1, enabled: false)
-        #expect(try keys(AXElements(table: "t", frameSeq: 1, frame: [2, 3], elements: [el], truncated: true)).isSubset(of: known("AXElements")))
+        #expect(try keys(AXElements(table: "t", frameSeq: 1, frame: [2, 3], elements: [el], truncated: true, title: "Inbox")).isSubset(of: known("AXElements")))
         #expect(try keys(el).isSubset(of: known("AXElement")))
         #expect(try keys(CommandResult(cmdID: "c", ok: true, at: 1, error: "x", observed: [:])).isSubset(of: known("CommandResult")))
         #expect(try keys(InputNack(scope: .escape, cmdIDs: [], released: [])).isSubset(of: known("InputNack")))

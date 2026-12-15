@@ -1,0 +1,208 @@
+"""Early start: answers asked for on partial text, held until the words settle.
+
+No model and no process: `ask` is a fake whose turns stream what the test lets them.
+"""
+import asyncio
+
+from freefall.elements import ElementTable
+from freefall.server.early import EarlyStart, FirstAnswer, Started, words
+from freefall.types import Frame
+
+FRAME = Frame(jpeg=b"", width=64, height=48, t=0.0)
+
+
+class Turn:
+    """Writes `first` at once, then `rest` once `go` is set; `fail` breaks it after `first`."""
+
+    def __init__(self, first: str, rest: str = "", fail: bool = False):
+        self.first, self.rest, self.fail, self.go, self.cancels = first, rest, fail, asyncio.Event(), 0
+
+    def __aiter__(self):
+        return self._run()
+
+    async def _run(self):
+        if self.first:
+            yield self.first
+        if self.fail:
+            raise RuntimeError("stream broke")
+        await self.go.wait()
+        if self.rest:
+            yield self.rest
+
+    async def cancel(self):
+        self.cancels += 1
+
+
+class Asker:
+    def __init__(self, answers: dict[str, tuple[str, str]] | None = None, tables=None, fail=()):
+        self.answers, self.tables, self.fail, self.turns = answers or {}, tables or {}, fail, {}
+
+    def __call__(self, text: str):
+        self.turns[text] = Turn(*self.answers.get(text, ("press #1\n", "")), fail=text in self.fail)
+        return Started(text, FRAME, self.tables.get(text), self.turns[text])
+
+
+async def settle():
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+def test_a_partial_of_three_words_starts_one_request_and_the_last_words_follow_the_gap():
+    async def run():
+        ask = Asker()
+        early = EarlyStart(ask, safe=lambda _: True, fresh_s=0.05, quiet_s=0.02)
+        early.hear("reply to")
+        early.hear("reply to this")
+        early.hear("Reply to this, please.")
+        early.hear("reply to this email")  # right after a request: waits
+        early.hear("reply to this email to bob")  # and is replaced by newer words
+        assert list(ask.turns) == ["reply to this"]
+        await asyncio.sleep(0.12)
+        assert list(ask.turns) == ["reply to this", "reply to this email to bob"]
+
+    asyncio.run(run())
+
+
+def test_the_settled_text_takes_over_the_request_already_streaming():
+    async def run():
+        ask = Asker({"scroll down a bit": ("press #1\n", "press #2\n")})
+        early = EarlyStart(ask, safe=lambda _: True)
+        early.hear("scroll down a bit")
+        await settle()
+        started = early.take("Scroll down a bit please")
+        assert started is not None and started.text == "scroll down a bit"
+        chunks = aiter(started.turn)
+        assert await asyncio.wait_for(anext(chunks), 1) == "press #1\n"  # written before he finished
+        ask.turns["scroll down a bit"].go.set()
+        assert [c async for c in chunks] == ["press #2\n"]
+
+    asyncio.run(run())
+
+
+def test_different_words_return_none_and_cancel_the_rest():
+    async def run():
+        ask = Asker()
+        early = EarlyStart(ask, safe=lambda _: True, fresh_s=0)
+        early.hear("reply to this")
+        early.hear("reply to the")  # the recogniser changed its mind
+        assert early.take("send it to bob") is None
+        await settle()
+        assert [t.cancels for t in ask.turns.values()] == [1, 1]
+
+    asyncio.run(run())
+
+
+def test_two_answers_release_only_their_safe_shared_lines_once():
+    async def run():
+        ask = Asker({
+            "open the notes app": ("open Notes\nscr", "oll down\nclick 1 2\npress #9\n"),
+            "open the notes": ("open Notes\nscroll", " down\nclick 1 2\npress #9\n"),
+        })
+        early = EarlyStart(ask, safe=lambda line: not line.startswith("click"), fresh_s=0)
+        early.hear("open the notes")
+        early.hear("open the notes app")
+        await settle()
+        assert early.agreed() == ["open Notes"]  # the second line is still being written
+        assert early.agreed() == []
+        for turn in ask.turns.values():
+            turn.go.set()
+        await settle()
+        assert early.agreed() == ["scroll down"]  # the click is not safe, nor is anything after it
+        assert early.agreed() == []
+        started = early.take("open the notes app")
+        assert started is not None
+        assert "".join([c async for c in started.turn]) == "click 1 2\npress #9\n"  # lines already run are not repeated
+
+    asyncio.run(run())
+
+
+def test_drop_cancels_everything():
+    async def run():
+        ask = Asker()
+        early = EarlyStart(ask, safe=lambda _: True, fresh_s=0)
+        early.hear("reply to this")
+        early.hear("reply to this email")
+        await early.drop()
+        assert [t.cancels for t in ask.turns.values()] == [1, 1]
+        assert early.take("reply to this email") is None
+        ask = Asker()
+        early = EarlyStart(ask, safe=lambda _: True, fresh_s=0)
+        early.hear("reply to this")
+        assert early.take("reply to this") is not None  # handed over; the brain never streams it
+        await early.drop()
+        assert [t.cancels for t in ask.turns.values()] == [1]
+
+    asyncio.run(run())
+
+
+def test_take_keeps_a_final_answer_that_has_not_yet_written_the_released_lines():
+    async def run():
+        ask = Asker({
+            "open the notes": ("open Notes\n", ""),
+            "open the notes app": ("open Notes\n", ""),
+            "open the notes app and write": ("", "open Notes\ntype hello\n"),  # asked last, still thinking
+            "open the notes app and quit": ("", "quit Notes\n"),
+        })
+        early = EarlyStart(ask, safe=lambda _: True, fresh_s=0)
+        early.hear("open the notes")
+        early.hear("open the notes app")
+        await settle()
+        assert early.agreed() == ["open Notes"]
+        early.hear("open the notes app and write")
+        started = early.take("open the notes app and write")
+        assert started is not None and early.ran == ("open Notes",)
+        ask.turns["open the notes app and write"].go.set()
+        assert "".join([c async for c in started.turn]) == "type hello\n"
+        early.hear("open the notes")
+        early.hear("open the notes app")
+        await settle()
+        assert early.agreed() == ["open Notes"]
+        early.hear("open the notes app and quit")
+        started = early.take("open the notes app and quit")  # it will not write the line that ran
+        assert started is not None
+        real = type("Real", (), {"stream": lambda *_, **__: _chunks("real\n")})()
+        ask.turns["open the notes app and quit"].go.set()
+        assert [c async for c in FirstAnswer(started, real).stream([])] == ["real\n"]
+
+    asyncio.run(run())
+
+
+async def _chunks(*parts):
+    for part in parts:
+        yield part
+
+
+def test_a_failed_request_is_cancelled_when_it_is_removed():
+    async def run():
+        ask = Asker(fail={"reply to this"})
+        early = EarlyStart(ask, safe=lambda _: True, fresh_s=0)
+        early.hear("reply to this")
+        await settle()
+        early.hear("reply to this email")  # removes the failed one
+        await settle()
+        assert ask.turns["reply to this"].cancels == 1
+
+    asyncio.run(run())
+
+
+def test_answers_written_for_different_tables_never_agree_on_an_element_number():
+    t1 = ElementTable("t1", 1, 64, 48, {3: {"role": "AXRadioButton", "title": "Inbox"}})
+    t2 = ElementTable("t2", 2, 64, 48, {3: {"role": "AXRadioButton", "title": "Junk"}})
+
+    async def run():
+        ask = Asker(tables={"go to the inbox": t1, "go to the inbox tab": t2, "go to the inbox tab now x": t2})
+        early = EarlyStart(ask, safe=lambda _: True, fresh_s=0)
+        early.hear("go to the inbox")
+        early.hear("go to the inbox tab")
+        await settle()
+        assert early.agreed() == []  # "#3" is Inbox in one and Junk in the other
+        early.hear("go to the inbox tab now x")
+        await settle()
+        assert early.agreed() == ["press #1"] and early.table is t2
+
+    asyncio.run(run())
+
+
+def test_a_trailing_word_that_can_be_the_message_still_counts():
+    assert words("reply to Anna ok") == ("reply", "to", "anna", "ok")
+    assert words("tell her I think so") == ("tell", "her", "i", "think", "so")

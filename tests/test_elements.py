@@ -6,7 +6,9 @@ test plays the client.
 
 import asyncio
 import json
+import re
 from contextlib import asynccontextmanager
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
@@ -16,7 +18,7 @@ from websockets.asyncio.server import unix_serve
 from freefall.brain.prompt import build_context, system_prompt
 from freefall.commands import Command, LineParser, Rejected, describe_command, parse_line
 from freefall.config import Config
-from freefall.elements import ElementStore, ElementTable, parse_table
+from freefall.elements import ACTIONABLE, ElementStore, ElementTable, parse_table
 from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
 from freefall.server import Hub
@@ -100,6 +102,11 @@ def test_line_parser_threads_the_table_in_grid_space():
     assert out[0].verb == "el_press" and (out[1].args["x"], out[1].args["y"]) == (64, 48)
 
 
+def test_the_macs_actionable_roles_are_the_same_as_the_brains():
+    swift = (Path(__file__).parents[1] / "app/Sources/FreefallClient/ScreenWords.swift").read_text()
+    assert set(re.findall(r'"(AX\w+)"', swift.split("static let actionable")[1].split("]")[0])) == ACTIONABLE
+
+
 # ------------------------------------------------------------------ table
 def test_table_privacy_and_validation():
     off = dict(n=5, role="AXMenuBarItem", title="File", x=0, y=-30, w=30, h=20)  # outside the frame
@@ -107,7 +114,9 @@ def test_table_privacy_and_validation():
     assert sorted(t.elements) == [1, 4]
     assert t.get(1)["placeholder"] == "Search" and "x" in t.get(1)
     noisy = dict(FIELD, title="a\nb\x00c" + "z" * 500)
-    assert "\n" not in table(noisy).get(1)["title"] and len(table(noisy).get(1)["title"]) == 200
+    assert "\n" not in table(noisy).get(1)["title"] and len(table(noisy).get(1)["title"]) == 400
+    assert table(dict(FIELD, title="Del\u200be\u200bte \u00ad\u2060Account")).get(1)["title"] == "Delete Account"  # invisible marks vanish
+    assert table(dict(FIELD, focused=True)).get(1).get("focused") is True and "focused" not in table(dict(FIELD, focused="yes")).get(1)
     for bad in [
         dict(payload(FIELD), table=""),
         dict(payload(FIELD), frame=[0, 10]),
@@ -284,6 +293,17 @@ def test_tables_only_from_a_target_app_client():
             assert s.elements.latest is None and err
             with pytest.raises(ValueError):
                 await s.call("act", lines=["press #1"])  # no table: rejected, nothing sent
+
+    asyncio.run(run())
+
+
+def test_unchanged_table_without_app_is_accepted():
+    async def run():
+        async with client(target=None) as (ws, s):
+            await send(ws, "ax.elements", **dict(payload(FIELD), app="Mail"))
+            await send(ws, "ax.elements", table="t1", frame_seq=18, frame=[W, H], unchanged=True)
+            await asyncio.sleep(0.05)
+            assert s.elements.latest.frame_seq == 18 and s.elements.latest.table == "t1"
 
     asyncio.run(run())
 

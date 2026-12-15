@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 /// must land on the search field with the label, the click must never reach
 /// the client, and FixtureApp must be untouched.
 ///
-/// The frame is synthetic (like KeysEndToEndTests), so this runs while
+/// The frame is synthetic (no screen capture), so this runs while
 /// FixtureApp has no on-screen window (another app in full screen); the
 /// element table, the re-read before pointing and the overlay are real.
 /// app/scripts/e2e_guide.sh runs the same flow with real screen capture.
@@ -153,7 +153,7 @@ import UniformTypeIdentifiers
         let w = mapping.shotW, h = mapping.shotH
         s.sendFrame(CapturedFrame(jpeg: try jpeg(width: w, height: h), seq: 1, ts: s.clock.now(), width: w, height: h,
                                   display: region, changedRect: [0, 0, w, h], cropped: true, windows: 1))
-        s.publishTable(seq: 1, mapping: mapping, entries: entries, truncated: truncated)
+        s.front.publishTable(seq: 1, mapping: mapping, entries: entries, truncated: truncated)
         try await Task.sleep(nanoseconds: 200_000_000)
         s.sendText("where do I search")
         await waitUntil(15) { finished }

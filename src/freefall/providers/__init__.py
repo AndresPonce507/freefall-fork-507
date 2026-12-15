@@ -1,8 +1,10 @@
 """Provider registry: "vendor:model" -> Provider instance (lazy imports)."""
 from __future__ import annotations
 
+import functools
 import importlib
 import inspect
+import logging
 from typing import Any
 
 from ..config import Config, split_spec
@@ -10,34 +12,17 @@ from .base import Frame, Message, Provider, ProviderError, StreamTiming, ToolSpe
 
 __all__ = ["get_provider", "VENDORS", "Provider", "Message", "Frame", "ToolSpec", "StreamTiming", "ProviderError"]
 
+log = logging.getLogger("freefall.providers")
+
 # vendor alias -> module name inside freefall.providers
-VENDORS: dict[str, str] = {
-    "openai": "openai_responses",
-    "openai-responses": "openai_responses",
-    "openai-realtime": "openai_realtime",
-    "realtime": "openai_realtime",
-    "anthropic": "anthropic",
-    "claude": "anthropic",
-    "gemini": "gemini",
-    "google": "gemini",
-    "gemini-live": "gemini_live",
-    "gemini-computer-use": "gemini_computer_use",
-    "openrouter": "openrouter",
-    "openai-compatible": "openai_compatible",
-    "ollama": "openai_compatible",
-    "lmstudio": "openai_compatible",
-    "vllm": "openai_compatible",
-    "chatgpt": "chatgpt",
-    "codex": "chatgpt",
-    "fake": "fake",
-}
+VENDORS: dict[str, str] = {"claude-plan": "claude_plan", "claude": "claude_plan", "fake": "fake"}
 
 
-def instantiate(module: Any, suffix: str, rest: str, config: Config, **extra: Any) -> Any:
+def instantiate(module: Any, suffix: str, rest: str, config: Config) -> Any:
     """Call module.create(rest, config) or fall back to a `*<suffix>` class."""
     create = getattr(module, "create", None)
     if callable(create):
-        return create(rest, config, **extra) if extra else create(rest, config)
+        return create(rest, config)
     for _, cls in inspect.getmembers(module, inspect.isclass):
         if cls.__module__ == module.__name__ and cls.__name__.endswith(suffix):
             params = inspect.signature(cls).parameters
@@ -46,22 +31,20 @@ def instantiate(module: Any, suffix: str, rest: str, config: Config, **extra: An
                 kwargs["model"] = rest
             if "config" in params:
                 kwargs["config"] = config
-            kwargs.update({k: v for k, v in extra.items() if k in params})
             return cls(**kwargs)
     raise ValueError(f"{module.__name__} has no create() or *{suffix} class")
 
 
+@functools.cache
+def _warn_old_vendor(vendor: str) -> None:  # once per old vendor: a request asks every time, the vendor is never printed
+    log.warning("A model other than your Claude plan was asked for; Freefall uses your Claude plan.")
+
+
 def get_provider(spec: str, config: Config | None = None) -> Provider:
+    """Any spec that is not the Claude plan or `fake` (an old config or app choice) becomes the Claude plan."""
     config = config or Config()
     vendor, model = split_spec(spec)
-    mod_name = VENDORS.get(vendor)
-    if mod_name is None:
-        raise ValueError(f"unknown provider vendor {vendor!r}; known: {', '.join(sorted(VENDORS))}")
-    if not model and vendor not in ("fake", "chatgpt", "codex"):  # chatgpt: = Codex's default model
-        raise ValueError(f"provider spec {spec!r} needs a model, e.g. {vendor}:<model>")
-    try:
-        module = importlib.import_module(f"{__name__}.{mod_name}")
-    except ModuleNotFoundError as exc:
-        raise ValueError(f"provider {vendor!r} is not available in this build ({exc.name})") from exc
-    extra = {"vendor": vendor} if mod_name == "openai_compatible" else {}
-    return instantiate(module, "Provider", model, config, **extra)
+    if vendor not in VENDORS:
+        _warn_old_vendor(vendor)
+        vendor, model = "claude-plan", ""
+    return instantiate(importlib.import_module(f"{__name__}.{VENDORS[vendor]}"), "Provider", model, config)

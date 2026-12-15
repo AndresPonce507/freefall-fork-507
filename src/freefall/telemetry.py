@@ -15,15 +15,18 @@ from pathlib import Path
 from typing import Any
 
 from .clock import SessionClock
+from .issues import Watcher, default_path
 
 
 class Telemetry:
-    def __init__(self, runs_dir: str | Path, clock: SessionClock, session_id: str | None = None, enabled: bool = True):
+    def __init__(self, runs_dir: str | Path, clock: SessionClock, session_id: str | None = None, enabled: bool = True,
+                 issues: str | Path | None = None):
         self.clock = clock
         self.session_id = session_id or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         self.enabled = enabled
         self.path: Path | None = None
         self._fh = None
+        self._watch: Watcher | None = None
         if enabled:
             d = Path(runs_dir)
             # Typed text lands here: a new runs dir and every log are owner-only.
@@ -32,11 +35,13 @@ class Telemetry:
             self.path = d / f"{self.session_id}.jsonl"
             fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
             self._fh = os.fdopen(fd, "a", encoding="utf-8")
+            self._watch = Watcher(issues or default_path(), str(self.path))  # the list of what failed (issues.py)
 
     def event(self, type_: str, **fields: Any) -> None:
         if not self._fh:
             return
         rec = {"t": round(self.clock.now(), 4), "type": type_, **fields}
+        self._watch.observe(rec)  # never raises, so the run record is written exactly as before
         self._fh.write(json.dumps(rec, default=str) + "\n")
         self._fh.flush()
 

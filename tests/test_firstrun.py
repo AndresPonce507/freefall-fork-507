@@ -11,8 +11,7 @@ import pytest
 
 from ws_test_server import socket_dir, ws_connection
 
-from freefall.cli import (app_selection, build_parser, doctor_fixes, doctor_notes, exit_with_app, main,
-                              selected_key_report, serve_notes)
+from freefall.cli import build_parser, doctor_fixes, exit_with_app, main
 from freefall.commands import Command, parse_all, parse_line
 from freefall.config import Config
 from freefall.providers import get_provider
@@ -21,117 +20,22 @@ from freefall.server import Hub
 from freefall.server.dispatch import DryRunOnly, WireSink
 from freefall.server.session import HEADER, Session
 
-FAKE_OR_KEY = "sk-or-v1-" + "x" * 24  # synthetic, built at runtime
 ALL_OK = [("Screen Recording", "ok", ""), ("Input Monitoring", "ok", ""), ("Post events", "ok", ""),
-          ("Accessibility", "ok", ""), ("Microphone", "ok", "")]
+          ("Accessibility", "ok", "")]
 
 
-def _clear_keys(monkeypatch):
-    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
-                 "OPENROUTER_API_KEY", "TYPESAFE_API_KEY"):
-        monkeypatch.delenv(name, raising=False)
+def test_doctor_all_good():
+    assert doctor_fixes(ALL_OK) == []
 
 
-def test_doctor_all_good(monkeypatch):
-    _clear_keys(monkeypatch)
-    monkeypatch.setenv("OPENROUTER_API_KEY", "x")
-    monkeypatch.setenv("OPENAI_API_KEY", "x")
-    assert doctor_fixes(ALL_OK, {"openrouter", "openai"}, set(), Config()) == []
-    assert doctor_notes(Config()) == []
-
-
-def test_doctor_explains_missing_permissions_and_keys(monkeypatch):
-    _clear_keys(monkeypatch)
-    perms = [("Screen Recording", "MISSING", ""), ("Accessibility", "ok", ""), ("Microphone", "DENIED", "")]
-    fixes = doctor_fixes(perms, set(), set(), Config(), host_app="Terminal")
+def test_doctor_explains_missing_permissions():
+    perms = [("Screen Recording", "MISSING", ""), ("Accessibility", "ok", "")]
+    fixes = doctor_fixes(perms, host_app="Terminal")
     text = "\n".join(fixes)
-    assert len(fixes) == 3
+    assert len(fixes) == 1
     assert "Screen Recording is off" in text and "turn on Terminal" in text
     assert "Privacy_ScreenCapture" in text
-    assert "Microphone is blocked for Terminal" in text
-    assert "No model is reachable" in text and "fake:demo" in text
     assert not any("MISSING" in f for f in fixes)
-    assert "offline 'local' checker" in doctor_notes(Config())[0]
-
-
-def test_doctor_points_to_a_model_you_have_a_key_for(monkeypatch):
-    _clear_keys(monkeypatch)
-    monkeypatch.setenv("GEMINI_API_KEY", "x")
-    fixes = doctor_fixes(ALL_OK, {"gemini"}, set(), Config(provider="anthropic:claude-haiku-5-5"))
-    assert any("needs ANTHROPIC_API_KEY" in f and "--provider gemini:" in f for f in fixes)
-
-
-def test_doctor_local_server_counts_as_a_model(monkeypatch):
-    _clear_keys(monkeypatch)
-    fixes = doctor_fixes(ALL_OK, set(), {"ollama"}, Config(provider="ollama:llama3", decider="local"))
-    assert fixes == []
-
-
-def test_serve_falls_back_to_local_decider(monkeypatch):
-    _clear_keys(monkeypatch)
-    cfg = Config(provider="fake:demo", decider="openai:gpt-6-luna")
-    notes = serve_notes(cfg)
-    assert cfg.decider == "local" and len(notes) == 1 and "offline" in notes[0]
-    cfg = Config(provider="openrouter:google/gemini-3.1-flash-lite", decider="local")
-    assert "OPENROUTER_API_KEY" in serve_notes(cfg)[0]
-
-
-def test_serve_says_where_the_key_came_from(monkeypatch):
-    _clear_keys(monkeypatch)
-    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_OR_KEY)
-    monkeypatch.setenv("FREEFALL_APP_KEYS", "OPENROUTER_API_KEY")
-    notes = serve_notes(Config(provider="openrouter:x/y", decider="local"))
-    assert notes == ["model openrouter:x/y uses OPENROUTER_API_KEY, from Freefall.app (Keychain)"]
-    assert not any("sk-or" in n for n in notes)
-    monkeypatch.delenv("FREEFALL_APP_KEYS")
-    assert serve_notes(Config(provider="openrouter:x/y", decider="local"))[0].endswith("from this environment")
-
-
-def test_serve_without_key_says_who_should_supply_it(monkeypatch):
-    _clear_keys(monkeypatch)
-    monkeypatch.setenv("FREEFALL_APP_KEYS", "")  # started by the app, nothing saved
-    assert "not saved in Freefall.app" in serve_notes(Config(provider="openrouter:x/y", decider="local"))[0]
-    monkeypatch.delenv("FREEFALL_APP_KEYS")  # started by hand
-    note = serve_notes(Config(provider="openrouter:x/y", decider="local"))[0]
-    assert "export OPENROUTER_API_KEY=" in note and "reach only the brain the app starts" in note
-
-
-class _Run:
-    def __init__(self, provider, has_key):
-        self.provider, self.has_key, self.calls = provider, has_key, []
-
-    def __call__(self, argv):
-        from types import SimpleNamespace
-
-        self.calls.append(argv)
-        if argv[0].endswith("defaults"):
-            return SimpleNamespace(returncode=0 if self.provider else 1, stdout=(self.provider or "") + "\n")
-        return SimpleNamespace(returncode=0 if self.has_key else 44, stdout="")
-
-
-def test_doctor_names_the_selected_model_and_its_key(monkeypatch):
-    _clear_keys(monkeypatch)
-    monkeypatch.setenv("FREEFALL_KEYCHAIN_SERVICE", "ai.freefall.test")
-    run = _Run("OpenRouter", True)
-    app = app_selection(run)
-    assert app == ("OpenRouter", True)
-    keychain_call = run.calls[1]
-    assert keychain_call[:2] == ["/usr/bin/security", "find-generic-password"]
-    assert "-w" not in keychain_call and "-g" not in keychain_call  # never reads the secret
-    assert keychain_call[keychain_call.index("-s") + 1] == "ai.freefall.test"
-    lines = selected_key_report(Config(provider="openrouter:x/y"), *app)
-    assert lines[0] == "Selected model: openrouter:x/y. Its key OPENROUTER_API_KEY is NOT set in this terminal."
-    assert "saved in the Keychain" in lines[1] and "only to the brain the app starts" in lines[1]
-
-    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_OR_KEY)
-    lines = selected_key_report(Config(provider="openrouter:x/y"), *app_selection(_Run("OpenRouter", False)))
-    assert "available here (from $OPENROUTER_API_KEY)" in lines[0]
-    assert "no OPENROUTER_API_KEY is saved in the app" in lines[1]
-    assert not any("sk-or" in line for line in lines)
-
-    assert selected_key_report(Config(provider="fake:demo"), *app_selection(_Run("Demo", True))) == [
-        "Selected model: fake:demo (needs no key)", "Freefall.app uses Demo, which needs no key."]
-    assert app_selection(_Run(None, True)) == (None, None)  # app never opened
 
 
 def test_brain_exits_when_the_app_closes_its_stdin(monkeypatch):
@@ -193,7 +97,7 @@ def test_demo_runs_end_to_end_in_dry_run():
             async with ws_connection(hub.websocket, tmp + "/ws") as ws:
                 await _send(ws, "session.create", mode="dry-run", modes=["dry-run"])
                 await ws.send(_frame())
-                await _send(ws, "input.text.append", text="show me a dry run")
+                await _send(ws, "input.text.append", text="find the most obvious button on screen")
                 lines, said = [], []
                 async with asyncio.timeout(10):
                     while True:
@@ -257,7 +161,7 @@ def test_scripted_model_never_acts_outside_dry_run(mode):
 
 def test_per_task_scripted_provider_refused_outside_dry_run():
     async def run():
-        async with _session(Config(provider="openrouter:some/model", decider="local"), "background") as (_, s):
+        async with _session(Config(provider="claude-plan", decider="local"), "background") as (_, s):
             with pytest.raises(DryRunOnly):
                 await s.call("run_task", text="hi", provider="fake:demo")
             assert s.job is None
@@ -297,5 +201,5 @@ def test_cli_live_without_a_terminal_aborts_cleanly(monkeypatch, capsys):
     def no_tty(prompt=""):
         raise EOFError
     monkeypatch.setattr("builtins.input", no_tty)
-    assert main(["run", "--live", "--provider", "openai:gpt-test", "--text", "hi", "--no-tap"]) == 2
+    assert main(["run", "--live", "--provider", "claude-plan", "--text", "hi", "--no-tap"]) == 2
     assert "no terminal" in capsys.readouterr().out

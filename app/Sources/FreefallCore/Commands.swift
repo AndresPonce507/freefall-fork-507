@@ -11,6 +11,7 @@ import Foundation
 ///     press #N | click #N    type #N "text"    focus #N   (element N of the
 ///                                                         ax.elements table)
 ///     open "Safari" | open "Downloads"   (open an app or a folder, see OpenTarget)
+///     find file "invoice" | menu "File > Export as PDF…"   (a home-folder search; a menu item by its path)
 ///     point X Y ["label"] | point #N ["label"]           (show, never act)
 ///     circle X Y R    arrow X1 Y1 X2 Y2    highlight X Y W H    clear
 ///                                                         (overlay ink; `ink `
@@ -47,6 +48,10 @@ public enum Command: Equatable, Sendable {
     /// Open (or bring forward) an app, or open a folder, by name. No OS events,
     /// but it acts: refused in Guide.
     case open(target: String)
+    /// `find file "name"`: a Spotlight search of the home folder, answered with paths. Reads only.
+    case findFile(name: String)
+    /// `menu "File > Export as PDF…"`: press a menu item by its path.
+    case menuRun(spec: String)
     /// Guide: fly the pointer overlay to a place and show a label. Never acts.
     case pointAt(x: Int, y: Int, label: String)
     case pointElement(n: Int, label: String)
@@ -106,6 +111,8 @@ public enum Command: Equatable, Sendable {
         case .typeElement: return "type"
         case .focusElement: return "focus"
         case .open: return "open"
+        case .findFile: return "find"
+        case .menuRun: return "menu"
         case .pointAt, .pointElement: return "point"
         case .circle: return "circle"
         case .arrow: return "arrow"
@@ -115,7 +122,7 @@ public enum Command: Equatable, Sendable {
     }
 
     /// Commands that change the outside world.
-    public var isMutating: Bool { ["click", "double", "drag", "type", "press", "hold", "scroll", "focus", "open"].contains(verb) }
+    public var isMutating: Bool { ["click", "double", "drag", "type", "press", "hold", "scroll", "focus", "open", "menu"].contains(verb) }
 
     /// The screenshot point a pointer command acts on (first point for drag).
     public var point: (x: Int, y: Int)? {
@@ -142,13 +149,11 @@ public struct ParsedLine: Equatable, Sendable {
 }
 
 public enum CommandParser {
+    typealias Reader = (Line) -> ParsedLine?
+
     public static let maxWaitMs = 10_000
     public static let maxTypeChars = 2_000
     static let inkVerbs: Set<String> = ["circle", "arrow", "highlight", "clear"]
-    static let verbs: Set<String> = Set([
-        "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
-        "wait", "inspect", "say", "done", "task", "note", "focus", "open", "point", "ink",
-    ]).union(inkVerbs)
     public static let maxElementID = 100_000
     public static let maxOpenChars = 200
     public static let maxLabelChars = 120
@@ -158,13 +163,28 @@ public enum CommandParser {
         "key": "press", "hotkey": "press", "keypress": "press", "sleep": "wait",
         "finish": "done", "write": "type",
     ]
-    static let stringVerbs: Set<String> = ["type", "say", "done", "note", "open"]
+    /// What Python's str.strip() trims. Foundation's .whitespaces adds U+200B and misses \v \f \u{1C}-\u{1F} \u{85} \u{2028} \u{2029}.
+    static let space = CharacterSet(charactersIn: "\t\n\u{0B}\u{0C}\r\u{1C}\u{1D}\u{1E}\u{1F} \u{85}\u{A0}\u{1680}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}")
+        .union(CharacterSet(charactersIn: "\u{2000}"..."\u{200A}"))
+    static let rightClicks: Set<String> = ["rightclick", "right_click"]
+
+    /// One reader per verb. A new verb is one line here and its function; `verbs` follows.
+    static let readers: [String: Reader] = [
+        "move": readMove, "double": readMove, "click": readClick, "drag": readDrag, "scroll": readScroll,
+        "inspect": readInspect, "press": readPress, "focus": element, "hold": readHold, "release": readHold,
+        "wait": readWait, "task": readTask, "point": readPoint, "ink": readInk,
+        "circle": readShape, "arrow": readShape, "highlight": readShape, "clear": readClear,
+        "type": readType, "find": readReach, "menu": readReach,
+        "say": text { .say(text: $0) }, "done": text { .done(text: $0) }, "note": text { .note(text: $0) },
+        "open": text({ .open(target: $0) }, problem: openProblem),
+    ]
+    static let verbs = Set(readers.keys)
 
     static func unquote(_ text: String) -> String {
-        let s = text.trimmingCharacters(in: .whitespaces)
-        guard s.count >= 2, let f = s.first, f == s.last, f == "\"" || f == "'" else { return s }
-        let inner = Array(s.dropFirst().dropLast())
-        var out = ""
+        let s = text.trimmingCharacters(in: CommandParser.space)
+        guard isQuoted(s) else { return s }
+        let inner = Array(s.unicodeScalars.dropFirst().dropLast())
+        var out = String.UnicodeScalarView()
         var i = 0
         while i < inner.count {
             let ch = inner[i]
@@ -182,7 +202,7 @@ public enum CommandParser {
             out.append(ch)
             i += 1
         }
-        return out
+        return String(out)
     }
 
     static func clean(_ line: String) -> String {
@@ -190,13 +210,13 @@ public enum CommandParser {
         for (a, b) in [("“", "\""), ("”", "\""), ("„", "\""), ("‘", "'"), ("’", "'")] {
             s = s.replacingOccurrences(of: a, with: b)
         }
-        s = s.trimmingCharacters(in: .whitespaces)
+        s = s.trimmingCharacters(in: CommandParser.space)
         // strip one prefix: bullets, "1." / "1)", or backticks
         if let r = s.range(of: #"^(?:[-*•>]+\s*|\d+[.)]\s+|`+)"#, options: .regularExpression) {
             s.removeSubrange(r)
         }
         while s.hasSuffix("`") { s.removeLast() }
-        s = s.trimmingCharacters(in: .whitespaces)
+        s = s.trimmingCharacters(in: CommandParser.space)
         // click(10, 20) -> click 10, 20
         if let r = s.range(of: #"^([A-Za-z_]+)\((.*)\)\s*;?$"#, options: .regularExpression), r == s.startIndex..<s.endIndex,
             let open = s.firstIndex(of: "("), let close = s.lastIndex(of: ")")
@@ -208,6 +228,29 @@ public enum CommandParser {
 
     static func isNumber(_ t: String) -> Bool {
         t.range(of: #"^-?\d+(?:\.\d+)?$"#, options: .regularExpression) != nil
+    }
+
+    static func leadsWithNumber(_ tokens: [String]) -> Bool {
+        tokens.first.map { $0.range(of: #"^-?\d"#, options: .regularExpression) != nil } ?? false
+    }
+
+    static func isQuoted(_ t: String) -> Bool {
+        let u = t.unicodeScalars
+        guard u.count >= 2, let f = u.first, f == "\"" || f == "'" else { return false }
+        return u.last == f
+    }
+
+    /// True when `text` opens a quote that never closes (a cut-off line), like the engine's `_unterminated_quote`.
+    static func unterminatedQuote(_ text: String) -> Bool {
+        let s = Array(text.trimmingCharacters(in: space).unicodeScalars)
+        guard let q = s.first, q == "\"" || q == "'" else { return false }
+        var i = 1
+        while i < s.count {
+            if s[i] == "\\" { i += 2; continue }
+            if s[i] == q { return false }
+            i += 1
+        }
+        return true
     }
 
     static func nums(_ tokens: [String], _ n: Int) -> [Int]? {
@@ -226,228 +269,13 @@ public enum CommandParser {
         let s = clean(line)
         if s.isEmpty || s.hasPrefix("#") || s.hasPrefix("//") { return nil }
         guard let vr = s.range(of: #"^[A-Za-z_]+"#, options: .regularExpression) else { return nil }
-        let verbWord = String(s[vr])
-        var rest = String(s[vr.upperBound...]).trimmingCharacters(in: .whitespaces)
         // \b after verb: next char must not be a word char
         if let next = s[vr.upperBound...].first, next.isNumber { return nil }
-        let verbRaw = verbWord.lowercased()
-        var verb = verbAliases[verbRaw] ?? verbRaw
-        guard verbs.contains(verb) else { return nil }
-
-        func ok(_ c: Command) -> ParsedLine { ParsedLine(raw: s, index: index, result: .command(c)) }
-        func bad(_ r: String) -> ParsedLine { ParsedLine(raw: s, index: index, result: .rejected(r)) }
-        func inBounds(_ x: Int, _ y: Int) -> Bool {
-            guard let w = width, let h = height else { return x >= 0 && y >= 0 }
-            return x >= 0 && x < w && y >= 0 && y < h
-        }
-
-        if verb == "ink" {
-            guard let sr = rest.range(of: #"^[A-Za-z_]+"#, options: .regularExpression),
-                  inkVerbs.contains(rest[sr].lowercased()),
-                  rest[sr.upperBound...].first.map({ !$0.isNumber && !$0.isLetter }) ?? true
-            else {
-                return verbWord.first?.isUppercase == true ? nil : bad("ink needs circle, arrow, highlight or clear")
-            }
-            verb = rest[sr].lowercased()
-            rest = String(rest[sr.upperBound...]).trimmingCharacters(in: .whitespaces)
-        }
-
-        if verb == "focus" || (["press", "click", "type", "point"].contains(verb) && rest.hasPrefix("#")) {
-            return element(verb: verb, verbRaw: verbRaw, verbWord: verbWord, rest: rest, ok: ok, bad: bad)
-        }
-
-        if verb == "point" {
-            // `point X Y "label"`. The brain's pointer lane (`point "..."`)
-            // never reaches the client.
-            guard let m = rest.range(of: #"^-?\d+(?:\.\d+)?[\s,]+-?\d+(?:\.\d+)?"#, options: .regularExpression) else {
-                return verbWord.first?.isUppercase == true ? nil : bad("point needs X Y or #N")
-            }
-            let parts = rest[m].split(whereSeparator: { $0 == " " || $0 == "," || $0 == "\t" }).map(String.init)
-            guard let xy = nums(parts, 2) else { return bad("point needs X Y") }
-            if !inBounds(xy[0], xy[1]) { return bad("point \(xy[0]),\(xy[1]) outside screenshot") }
-            guard let label = label(String(rest[m.upperBound...])) else {
-                return bad("point X Y takes an optional quoted label: point X Y \"label\"")
-            }
-            return ok(.pointAt(x: xy[0], y: xy[1], label: label))
-        }
-
-        if inkVerbs.contains(verb) {
-            return ink(verb: verb, rest: rest, inBounds: inBounds, ok: ok, bad: bad)
-        }
-
-        if stringVerbs.contains(verb) {
-            var r = rest
-            let quoted = r.count >= 2 && (r.first == "\"" || r.first == "'") && r.last == r.first
-            if !quoted, verbWord.first?.isUppercase == true { return nil }
-            if r.hasPrefix(":") { r = String(r.dropFirst()).trimmingCharacters(in: .whitespaces) }
-            let text = unquote(r)
-            switch verb {
-            case "type":
-                if text.isEmpty { return bad("type needs text") }
-                if text.count > maxTypeChars { return bad("type text longer than \(maxTypeChars) chars") }
-                return ok(.type(text: text))
-            case "open":
-                let printable = !text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
-                guard !text.trimmingCharacters(in: .whitespaces).isEmpty, text.count <= maxOpenChars, printable else {
-                    return bad("open needs an app or folder name (1-\(maxOpenChars) printable chars)")
-                }
-                return ok(.open(target: text))
-            case "say": return ok(.say(text: text))
-            case "done": return ok(.done(text: text))
-            default: return ok(.note(text: text))
-            }
-        }
-
-        let tokens = rest.split(whereSeparator: { $0 == " " || $0 == "," || $0 == "\t" }).map(String.init)
-        let firstIsNum = tokens.first.map { $0.range(of: #"^-?\d"#, options: .regularExpression) != nil } ?? false
-
-        switch verb {
-        case "move", "double":
-            guard let xy = nums(tokens, 2) else { return firstIsNum ? bad("\(verb) needs X Y") : nil }
-            if !inBounds(xy[0], xy[1]) { return bad("point \(xy[0]),\(xy[1]) outside screenshot") }
-            return ok(verb == "move" ? .move(x: xy[0], y: xy[1]) : .double(x: xy[0], y: xy[1]))
-        case "click":
-            guard let xy = nums(tokens, 2) else { return firstIsNum ? bad("click needs X Y") : nil }
-            if !inBounds(xy[0], xy[1]) { return bad("point \(xy[0]),\(xy[1]) outside screenshot") }
-            var button: MouseButton = (verbRaw == "rightclick" || verbRaw == "right_click") ? .right : .left
-            var count = 1
-            for t in tokens.dropFirst(2) {
-                let tl = t.lowercased()
-                if let b = MouseButton(rawValue: tl) {
-                    button = b
-                } else if tl.range(of: #"^x\d+$"#, options: .regularExpression) != nil, let n = Int(tl.dropFirst()) {
-                    count = n
-                } else {
-                    return bad("unknown click option '\(t)'")
-                }
-            }
-            if !(1...3).contains(count) { return bad("click count must be 1-3") }
-            return ok(.click(x: xy[0], y: xy[1], button: button, count: count))
-        case "drag":
-            guard let v = nums(tokens, 4) else { return bad("drag needs X1 Y1 X2 Y2") }
-            if !(inBounds(v[0], v[1]) && inBounds(v[2], v[3])) { return bad("drag point outside screenshot") }
-            return ok(.drag(x1: v[0], y1: v[1], x2: v[2], y2: v[3]))
-        case "scroll":
-            guard let v = nums(tokens, 4) else { return bad("scroll needs X Y DX DY") }
-            if !inBounds(v[0], v[1]) { return bad("scroll point outside screenshot") }
-            return ok(.scroll(x: v[0], y: v[1], dx: v[2], dy: v[3]))
-        case "inspect":
-            guard let v = nums(tokens, 4) else { return bad("inspect needs X Y W H") }
-            if v[2] <= 0 || v[3] <= 0 { return bad("inspect needs positive W H") }
-            return ok(.inspect(x: v[0], y: v[1], w: v[2], h: v[3]))
-        case "press":
-            guard let first = tokens.first else { return bad("press needs KEY[+KEY]") }
-            let combo = rest.contains("+") ? Keys.parseCombo(rest.replacingOccurrences(of: " ", with: "")) : Keys.parseCombo(first)
-            guard let keys = combo else { return bad("unknown key in '\(rest)'") }
-            return ok(.press(keys: keys))
-        case "hold", "release":
-            guard let first = tokens.first else { return bad("\(verb) needs KEY") }
-            if first.lowercased() == "mouse" {
-                if verb == "release" { return ok(.releaseMouse) }
-                let b = tokens.count > 1 ? tokens[1].lowercased() : "left"
-                guard let button = MouseButton(rawValue: b) else { return bad("unknown mouse button '\(tokens[1])'") }
-                return ok(.holdMouse(button: button))
-            }
-            if verb == "release", first.lowercased() == "all" { return ok(.release(key: "all")) }
-            guard let key = Keys.normalize(first) else { return bad("unknown key '\(first)'") }
-            return ok(verb == "hold" ? .hold(key: key) : .release(key: key))
-        case "wait":
-            guard let v = nums(tokens, 1) else { return bad("wait needs MS") }
-            if !(0...maxWaitMs).contains(v[0]) { return bad("wait must be 0-\(maxWaitMs) ms") }
-            return ok(.wait(ms: v[0]))
-        case "task":
-            let parts = rest.split(separator: " ", maxSplits: 1).map(String.init)
-            let sub = parts.first?.lowercased() ?? ""
-            let tail = parts.count > 1 ? parts[1] : ""
-            switch sub {
-            case "add":
-                let text = unquote(tail)
-                if text.isEmpty { return bad("task add needs text") }
-                return ok(.taskAdd(text: text))
-            case "activate", "done":
-                let tid = tail.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-                guard let id = Int(tid), id >= 0 else { return bad("task \(sub) needs a numeric ID") }
-                return ok(sub == "activate" ? .taskActivate(id: id) : .taskDone(id: id))
-            default:
-                return bad("task needs add|activate|done")
-            }
-        default:
-            return nil
-        }
-    }
-}
-
-extension CommandParser {
-    /// An optional quoted label after a point (mirror of `_label`): "" when
-    /// absent, nil when the tail is not one short quoted string.
-    static func label(_ raw: String) -> String? {
-        var tail = raw.trimmingCharacters(in: .whitespaces)
-        if tail.hasPrefix(":") { tail = String(tail.dropFirst()).trimmingCharacters(in: .whitespaces) }
-        if tail.isEmpty { return "" }
-        guard tail.count >= 2, let f = tail.first, f == "\"" || f == "'", tail.last == f else { return nil }
-        let text = unquote(tail).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        guard text.count <= maxLabelChars, !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
-        else { return nil }
-        return text
-    }
-
-    /// `circle X Y R`, `arrow X1 Y1 X2 Y2`, `highlight X Y W H`, `clear`
-    /// (mirror of `_ink_line`). A line that does not start with a number is prose.
-    static func ink(verb: String, rest: String, inBounds: (Int, Int) -> Bool,
-                    ok: (Command) -> ParsedLine, bad: (String) -> ParsedLine) -> ParsedLine? {
-        if verb == "clear" { return rest.isEmpty ? ok(.clearInk) : nil }
-        let tokens = rest.split(whereSeparator: { $0 == " " || $0 == "," || $0 == "\t" }).map(String.init)
-        guard let first = tokens.first, first.range(of: #"^-?\d"#, options: .regularExpression) != nil else { return nil }
-        let n = verb == "circle" ? 3 : 4
-        guard tokens.count == n, let v = nums(tokens, n) else {
-            return bad(["circle": "circle needs X Y R", "arrow": "arrow needs X1 Y1 X2 Y2", "highlight": "highlight needs X Y W H"][verb]!)
-        }
-        switch verb {
-        case "circle":
-            if !inBounds(v[0], v[1]) { return bad("circle centre \(v[0]),\(v[1]) outside screenshot") }
-            if v[2] <= 0 { return bad("circle needs a positive R") }
-            return ok(.circle(x: v[0], y: v[1], r: v[2]))
-        case "arrow":
-            if !(inBounds(v[0], v[1]) && inBounds(v[2], v[3])) { return bad("arrow point outside screenshot") }
-            if v[0] == v[2] && v[1] == v[3] { return bad("arrow needs two different points") }
-            return ok(.arrow(x1: v[0], y1: v[1], x2: v[2], y2: v[3]))
-        default:
-            if !inBounds(v[0], v[1]) { return bad("highlight corner \(v[0]),\(v[1]) outside screenshot") }
-            if v[2] <= 0 || v[3] <= 0 { return bad("highlight needs positive W H") }
-            return ok(.highlight(x: v[0], y: v[1], w: v[2], h: v[3]))
-        }
-    }
-
-    /// `press #N`, `click #N`, `type #N "text"`, `focus #N`, `point #N` (mirror of `_element_line`).
-    static func element(verb: String, verbRaw: String, verbWord: String, rest: String,
-                        ok: (Command) -> ParsedLine, bad: (String) -> ParsedLine) -> ParsedLine? {
-        guard let m = rest.range(of: #"^#(\d{1,6})\b"#, options: .regularExpression),
-              let n = Int(rest[rest.index(after: m.lowerBound)..<m.upperBound])
-        else {
-            return verbWord.first?.isUppercase == true ? nil : bad("\(verb) needs #N (an element id from the table)")
-        }
-        guard (1...maxElementID).contains(n) else { return bad("no element #\(n) in the table") }
-        var tail = String(rest[m.upperBound...]).trimmingCharacters(in: .whitespaces)
-        switch verb {
-        case "point":
-            guard let l = label(tail) else { return bad("point #N takes an optional quoted label: point #N \"label\"") }
-            return ok(.pointElement(n: n, label: l))
-        case "press", "click":
-            if verbRaw == "rightclick" || verbRaw == "right_click" || !tail.isEmpty {
-                return bad("press #N takes no options; use coordinates for right or multiple clicks")
-            }
-            return ok(.pressElement(n: n))
-        case "focus":
-            return tail.isEmpty ? ok(.focusElement(n: n)) : bad("focus #N takes no options")
-        default:
-            if tail.hasPrefix(":") { tail = String(tail.dropFirst()).trimmingCharacters(in: .whitespaces) }
-            let quoted = tail.count >= 2 && (tail.first == "\"" || tail.first == "'") && tail.last == tail.first
-            guard quoted else { return bad("type #N needs quoted text: type #N \"text\"") }
-            let text = unquote(tail)
-            if text.isEmpty { return bad("type needs text") }
-            if text.count > maxTypeChars { return bad("type text longer than \(maxTypeChars) chars") }
-            return ok(.typeElement(n: n, text: text))
-        }
+        let word = String(s[vr])
+        let verb = verbAliases[word.lowercased()] ?? word.lowercased()
+        guard let read = readers[verb] else { return nil }
+        let rest = String(s[vr.upperBound...]).trimmingCharacters(in: CommandParser.space)
+        return read(Line(verb: verb, word: word, rest: rest, raw: s, index: index, width: width, height: height))
     }
 }
 
@@ -479,15 +307,15 @@ public struct LineParser {
     public mutating func flush() -> [ParsedLine] {
         let line = buffer
         buffer = ""
-        return line.trimmingCharacters(in: .whitespaces).isEmpty ? [] : handle(line)
+        return line.trimmingCharacters(in: CommandParser.space).isEmpty ? [] : handle(line)
     }
 
     mutating func handle(_ rawLine: String) -> [ParsedLine] {
         var line = rawLine
-        let stripped = line.trimmingCharacters(in: .whitespaces)
+        let stripped = line.trimmingCharacters(in: CommandParser.space)
         if stripped.hasPrefix("```") {
             inFence.toggle()
-            let rest = String(stripped.drop(while: { $0 == "`" })).trimmingCharacters(in: .whitespaces)
+            let rest = String(stripped.drop(while: { $0 == "`" })).trimmingCharacters(in: CommandParser.space)
             let isTag = rest.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil
             if rest.isEmpty || (isTag && !CommandParser.verbs.contains(rest.lowercased())) { return [] }
             line = rest

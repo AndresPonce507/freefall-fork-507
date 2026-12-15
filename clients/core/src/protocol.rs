@@ -21,10 +21,10 @@ pub mod ev {
     pub const CONFIRM_REPLY: &str = "confirm.reply";
     pub const CLIENT_STATE: &str = "client.state";
     pub const FRAME_META: &str = "media.frame.meta";
-    pub const LIVE_START: &str = "live.start";
-    pub const LIVE_STOP: &str = "live.stop";
     pub const AX_RESULT: &str = "ax.result";
     pub const AX_ELEMENTS: &str = "ax.elements";
+    pub const INPUT_SPEECH: &str = "input.speech";
+    pub const AX_MENU: &str = "ax.menu";
     // brain -> client
     pub const SESSION_CREATED: &str = "session.created";
     pub const LABEL_UPDATED: &str = "computer.label.updated";
@@ -37,24 +37,22 @@ pub mod ev {
     pub const TASK_UPDATED: &str = "task.updated";
     pub const CLOCK_REPORT: &str = "clock.report";
     pub const ERROR: &str = "error";
-    pub const LIVE_STATE: &str = "live.state";
-    pub const LIVE_TRANSCRIPT: &str = "live.transcript";
-    pub const LIVE_ACTIVITY: &str = "live.activity";
     pub const AX_QUERY: &str = "ax.query";
+    pub const COMPANION_AIM: &str = "companion.aim";
 }
 
 pub const CLIENT_TO_BRAIN: [&str; 15] = [
     ev::SESSION_CREATE, ev::INPUT_TEXT_APPEND, ev::INPUT_AUDIO_END, ev::COMMAND_RESULTS, ev::INPUT_NACK,
     ev::TASK_ACTIVATE, ev::TASK_DISMISS, ev::TASK_FINISH, ev::CONFIRM_REPLY, ev::CLIENT_STATE, ev::FRAME_META,
-    ev::LIVE_START, ev::LIVE_STOP, ev::AX_RESULT, ev::AX_ELEMENTS,
+    ev::AX_RESULT, ev::AX_ELEMENTS, ev::INPUT_SPEECH, ev::AX_MENU,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 15] = [
+pub const BRAIN_TO_CLIENT: [&str; 13] = [
     ev::SESSION_CREATED, ev::LABEL_UPDATED, ev::COMMANDS, ev::SAFETY_STARTED, ev::SAFETY_FINISHED,
-    ev::CONFIRM_REQUEST, ev::INK_DRAW, ev::SAY, ev::TASK_UPDATED, ev::CLOCK_REPORT, ev::ERROR, ev::LIVE_STATE,
-    ev::LIVE_TRANSCRIPT, ev::LIVE_ACTIVITY, ev::AX_QUERY,
+    ev::CONFIRM_REQUEST, ev::INK_DRAW, ev::SAY, ev::TASK_UPDATED, ev::CLOCK_REPORT, ev::ERROR, ev::AX_QUERY,
+    ev::COMPANION_AIM,
 ];
 
-/// Capabilities this skeleton implements. `live` and `voice.out` come later.
+/// Capabilities this skeleton implements. `voice.out` comes later.
 pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]

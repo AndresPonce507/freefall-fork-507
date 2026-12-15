@@ -1,0 +1,95 @@
+"""freefall issues | issues show <id> | issues fixed <id> "<note>"  (each takes --json)."""
+from __future__ import annotations
+
+import json
+import sys
+from typing import Any
+
+from .issues import default_path, load, mark_fixed, open_problems, scrub, typed_in
+from .telemetry import RunRecordError, iter_run
+
+USAGE = 'usage: freefall issues [--json] | issues show <id> [--json] | issues fixed <id> "<note>" [--json]'
+
+
+def register(sub) -> None:
+    sp = sub.add_parser("issues", help="list what failed, why, and where its run record is")
+    sp.add_argument("words", nargs="*")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_issues)
+
+
+def _step(e: dict[str, Any]) -> str | None:
+    """One line for a run-record event that matters to a failure, or None."""
+    x = e.get("extra") or {}
+    return {
+        "turn": f"turn {e.get('turn')}: {e.get('context')}",
+        "timing": f"{e.get('command')} ({x.get('verdict')}{', ' + str(x['error']) if x.get('error') else ''})",
+        "interrupt": e.get("reason"),
+        "refusal": f"{e.get('kind')}: {e.get('reason')}",
+        "run_done": f"{e.get('status')}: {e.get('summary') or e.get('error')}",
+    }.get(e["type"])
+
+
+def _task(run: str, t: float | None) -> list[str]:
+    """The steps of the request this problem belongs to, from its run record, with typed text taken out."""
+    events: list[dict[str, Any]] = []
+    try:
+        events.extend(iter_run(run))  # what was read before a torn last line stays
+    except OSError:
+        return [f"(the run record is gone: {run})"]
+    except RunRecordError:
+        pass  # a half-written last line: use what was read
+    typed = set().union(*(typed_in(str(e.get("text") or e.get("reason") or e.get("command") or "")) for e in events))
+    starts = [i for i, e in enumerate(events) if e["type"] == "task_start" and (t is None or e.get("t", 0) <= t)]
+    out = []
+    for e in events[starts[-1] if starts else 0 :]:
+        if (line := _step(e)) is not None:
+            out.append(f"  {e['type']}: {scrub(str(line).splitlines()[0], *typed)}")
+        if e["type"] == "run_done" and (t is None or e.get("t", 0) >= t):
+            break
+    return out
+
+
+def _show(rows: list[dict[str, Any]], pid: str, as_json: bool) -> int:
+    found = next((p for p in open_problems(rows) if p["id"] == pid), None)
+    if found is None:
+        print(f"no open problem {pid}", file=sys.stderr)
+        return 1
+    shown = [{**{k: o.get(k) for k in ("at", "kind", "why", "asked", "run")}, "steps": _task(o["run"], o.get("t")) if o.get("run") else []}
+             for o in found["occurrences"]]
+    if as_json:
+        print(json.dumps({**{k: v for k, v in found.items() if k != "occurrences"}, "occurrences": shown}))
+        return 0
+    print(f"{pid}  {found['kind']}  {found['app']}  x{found['count']}: {found['why']}")
+    for o in shown:
+        print(f"\n{o['at']}  asked: {o['asked']}\n  run: {o['run']}", *o["steps"], sep="\n")
+    return 0
+
+
+def _list(rows: list[dict[str, Any]], as_json: bool) -> int:
+    problems = [{k: v for k, v in p.items() if k != "occurrences"} for p in open_problems(rows)]
+    if as_json:
+        print(json.dumps(problems))
+    for p in [] if as_json else problems:
+        print(f"{p['id']}  x{p['count']}  {p['kind']}  {p['app'] or '-'}\n  why: {p['why']}\n  asked: {p['asked'] or '-'}\n"
+              f"  first {p['first']}  last {p['last']}\n  run: {p['run'] or '-'}")
+    if not problems and not as_json:
+        print("No open problems.")
+    return 0
+
+
+def cmd_issues(args) -> int:
+    words, as_json, path = args.words, args.json, default_path()
+    if not words:
+        return _list(load(path), as_json)
+    if words[0] == "show" and len(words) == 2:
+        return _show(load(path), words[1], as_json)
+    if words[0] == "fixed" and len(words) == 3:
+        if not any(p["id"] == words[1] for p in open_problems(load(path))):
+            print(f"no open problem {words[1]}", file=sys.stderr)
+            return 1
+        mark_fixed(path, words[1], words[2])
+        print(json.dumps({"fixed": words[1]}) if as_json else f"fixed {words[1]}")
+        return 0
+    print(USAGE, file=sys.stderr)
+    return 2

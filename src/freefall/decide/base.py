@@ -1,13 +1,9 @@
-"""Decider contract: bounded, typed judgments answered by a fast backend.
+"""Decider contract: bounded, typed judgments answered on this Mac.
 
-Backends: OpenAI Decisions API (`openai:<model>`), structured output on any
-provider (`structured:<provider spec>`), TypeSafe Jev (`jev:...`), and the
-offline `local` heuristic decider in `decide/local.py`.
+Backends: the offline `local` heuristic decider in `decide/local.py` and the scripted `fake` one for tests.
 
-Adapter convention: each backend module exposes
-`create(spec_rest: str, config) -> Decider`, where `spec_rest` is the decider
-string after the first colon (for "structured:openrouter:x/y" it is
-"openrouter:x/y").
+Adapter convention: each backend module exposes `create(spec_rest: str, config) -> Decider`, where
+`spec_rest` is the decider string after the first colon.
 """
 from __future__ import annotations
 

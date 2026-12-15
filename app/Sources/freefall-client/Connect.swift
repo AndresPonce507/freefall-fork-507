@@ -37,15 +37,11 @@ enum Connect {
             guard let tol = PointerTolerance(rawValue: t) else { fail("--pointer-tolerance takes sensitive, standard or assistive") }
             cfg.pointerTolerance = tol
         }
-        cfg.speakLive = args.flags.contains("speak")
-        // --tts system|openai|off: speak `say` lines (off by default here).
+        // --tts system|off: speak `say` lines with this Mac's voice (off by default here).
         switch args.options["tts"] {
         case nil, "off": break
-        case "system": cfg.speech = SpeechSettings(engine: .system)
-        case "openai":
-            cfg.speech = SpeechSettings(engine: .openai)
-            cfg.speechKey = { ProcessInfo.processInfo.environment["OPENAI_API_KEY"] }
-        case let t?: fail("unknown --tts '\(t)' (system|openai|off)")
+        case "system": cfg.speech = SpeechSettings()
+        case let t?: fail("unknown --tts '\(t)' (system|off)")
         }
         if args.flags.contains("overlay") {
             let o = OverlayController()
@@ -68,13 +64,7 @@ enum Connect {
                 // Give capture a moment so the brain has a frame to plan on.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { log("input.text.append \"\(text)\""); s.sendText(text) }
             }
-            if args.flags.contains("live") || args.options["live-provider"] != nil {
-                log("live.start \(args.options["live-provider"] ?? "(brain default)")")
-                s.startLive(provider: args.options["live-provider"])
-            }
         }
-        s.events.liveState = { l in log("live \(l.on ? "on" : "off") \(l.provider ?? "")\(l.fps.map { " fps=\($0)" } ?? "")\(l.error.map { " error=\($0)" } ?? "")") }
-        s.events.liveTranscript = { t in if t.final == true { log("\(t.role): \"\(t.text)\"") } }
         s.events.axQuery = { _, n, ms in log(String(format: "ax.query -> %d elements in %.0f ms", n, ms)) }
         s.events.disconnected = { why in log("disconnected: \(why)"); exit(why.contains("1000") ? 0 : 3) }
         s.events.label = { l in log("label \(l.label)\(l.detail.map { " (\($0))" } ?? "")") }

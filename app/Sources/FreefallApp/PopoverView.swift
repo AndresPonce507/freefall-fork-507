@@ -7,7 +7,10 @@ struct PopoverView: View {
     @ObservedObject var state: AppState
     var openSettings: () -> Void = {}
     var openHistory: () -> Void = {}
+    /// Closes the popover (a no-op in a window), so a task never starts with Freefall's own box in front.
+    var closePopover: () -> Void = {}
     @FocusState var askFocused: Bool
+    @ObservedObject private var meter = PlanMeter.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -15,8 +18,16 @@ struct PopoverView: View {
             if let note = state.brainNote, state.status != .connected {
                 brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
             }
+            if let why = state.talkError {
+                Text(why).font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.bottom, 10)
+            }
             if state.status == .connected {
                 sending.padding(.horizontal, 14).padding(.bottom, 10)
+            }
+            if let use = meter.shown() {
+                Text(use.sentence(at: Date())).font(T.caption).foregroundStyle(P.ink3).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.bottom, 10)
             }
             askField.padding(.horizontal, 14)
             talkHint.padding(.horizontal, 14).padding(.top, 6)
@@ -24,6 +35,8 @@ struct PopoverView: View {
             if let t = state.current {
                 Divider().overlay(P.hairline)
                 now(t).padding(14)
+            } else {
+                QuestionCard(model: state.overlay.model, inCard: false)  // a question from an outside program has no task row
             }
             Divider().overlay(P.hairline)
             recent.padding(14)
@@ -103,13 +116,17 @@ struct PopoverView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
-            .help("Talk: hold \(Freefall.talkShortcut)")
+            .help("Talk: press \(Freefall.talkShortcut), press it again to stop")
             TextField("Ask Freefall to do something", text: $state.draft)
                 .textFieldStyle(.plain)
                 .font(T.body)
                 .foregroundStyle(P.ink)
                 .focused($askFocused)
-                .onSubmit { state.ask(state.draft) }
+                .onSubmit {
+                    let text = state.draft
+                    closePopover()
+                    DispatchQueue.main.async { state.ask(text) }  // after the popover has gone, so the first key lands in the app behind
+                }
         }
         .padding(.leading, 6)
         .padding(.trailing, 8)
@@ -122,9 +139,9 @@ struct PopoverView: View {
     /// shortcut that already existed), plus the instant commands.
     var talkHint: some View {
         HStack(spacing: 6) {
-            Text("Hold").font(T.caption).foregroundStyle(P.ink2)
+            Text("Press").font(T.caption).foregroundStyle(P.ink2)
             Keycap(text: Freefall.talkShortcut)
-            Text("to talk from any app").font(T.caption).foregroundStyle(P.ink2)
+            Text("to talk, again to stop").font(T.caption).foregroundStyle(P.ink2)
             Spacer(minLength: 4)
             Text("Instant: \u{201C}scroll down\u{201D}").font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
                 .help("Instant commands need no model: " + Freefall.instantExamples.joined(separator: ", "))
@@ -133,25 +150,8 @@ struct PopoverView: View {
         .accessibilityLabel("Talk shortcut: \(Freefall.talkShortcutWords), from any app")
     }
 
-    /// Live: always-on voice + screen session (README: Live mode).
-    var liveToggle: some View {
-        HStack(spacing: 8) {
-            Circle().fill(state.live ? P.canopy : P.ink3).frame(width: 6, height: 6)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Live").font(T.label).foregroundStyle(P.ink)
-                Text(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts")
-                    .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
-            }
-            Spacer()
-            Toggle("", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
-                .toggleStyle(.switch).controlSize(.small).labelsHidden()
-                .accessibilityLabel("Live mode")
-        }
-    }
-
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
-            liveToggle.padding(.bottom, 3)
             ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
@@ -182,6 +182,7 @@ struct PopoverView: View {
                         .accessibilityLabel("Stop task")
                     }
                     .padding(.bottom, 8)
+                    QuestionCard(model: state.overlay.model).padding(.bottom, 8)
                     ZStack(alignment: .topLeading) {
                         Rectangle().fill(P.hairlineStrong).frame(width: 1).padding(.leading, 7.5).padding(.vertical, 8)
                         VStack(alignment: .leading, spacing: 0) {
@@ -205,9 +206,7 @@ struct PopoverView: View {
             Text(s.text).font(s.status == .active || s.status == .waiting ? T.headline : T.body)
                 .foregroundStyle(s.status == .todo ? P.ink3 : P.ink).lineLimit(1)
             Spacer()
-            if s.status == .waiting {
-                Text("in \(state.countdown) s").font(T.mono).foregroundStyle(P.hold)
-            } else if s.totalMs > 0 {
+            if s.status != .waiting, s.totalMs > 0 {
                 Text(String(format: "%.1f s", s.totalMs / 1000)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
             }
         }
@@ -254,5 +253,76 @@ struct PopoverView: View {
         let f = DateFormatter()
         f.dateFormat = "EEE"
         return f.string(from: d)
+    }
+}
+
+/// A waiting question on the popover's task card: the capsule's own question and buttons, read from the same
+/// `BuddyModel.confirm` and answered through the same `tapConfirm`. It adds no state, never sets the pill's frame
+/// and so never lets a countdown count: only the capsule, really on screen, does that.
+struct QuestionCard: View {
+    @ObservedObject var model: BuddyModel
+    /// False when no task card is around it: the card then brings its own divider and padding.
+    var inCard = true
+
+    enum Answer: Equatable { case no, yes, stop }
+
+    /// What he reads and can press. A countdown has the words, the seconds left and only Stop; a question has No, then Yes.
+    static func content(for c: BuddyModel.Confirm) -> (headline: String, detail: String?, spoken: String, answers: [Answer]) {
+        if c.auto {
+            let w = CountdownPill.words(summary: c.summary, left: max(1, Int(c.remaining(at: 0).rounded(.up))))
+            return (w.shown, c.summary, w.label, [.stop])
+        }
+        let w = ConfirmPill.words(summary: c.summary)
+        return (w.shown, nil, w.spoken, [.no, .yes])
+    }
+
+    /// Answers the question that was on the card when he pressed. One since swapped for another, or already answered,
+    /// is left alone; `tapConfirm` still applies its own 0.4 s rule and gives a countdown no Yes.
+    static func answer(_ a: Answer, shown id: String, on model: BuddyModel, at time: Double = BuddyModel.now) {
+        guard model.confirm?.id == id else { return }
+        model.tapConfirm(a == .yes, at: time)
+    }
+
+    var body: some View {
+        if let c = model.confirm {
+            let q = Self.content(for: c)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "questionmark.circle.fill").font(.system(size: 14)).foregroundStyle(P.hold).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(q.headline).font(T.headline).foregroundStyle(P.ink)
+                        if let d = q.detail { Text(d).font(T.callout).foregroundStyle(P.ink2) }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)  // a long question wraps, never cut
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                HStack(spacing: 8) {
+                    ForEach(q.answers, id: \.self) { a in
+                        Button(Self.title(a)) { Self.answer(a, shown: c.id, on: model) }.buttonStyle(AnswerStyle(yes: a == .yes))
+                    }
+                }
+            }
+            .id(c.id)  // a new question is new buttons: a press begun on the old one cannot finish on the new
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surface))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).stroke(P.hold.opacity(0.7), lineWidth: 1))
+            .padding(inCard ? 0 : 14)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(q.spoken)
+        }
+    }
+
+    static func title(_ a: Answer) -> String { a == .yes ? "Yes" : a == .no ? "No" : "Stop" }
+
+    /// 44 pt tall, equal weight: Yes is outlined, never the filled one, and no key is bound to it.
+    private struct AnswerStyle: ButtonStyle {
+        let yes: Bool
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.font(T.headline).foregroundStyle(P.ink)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(RoundedRectangle(cornerRadius: Theme.Radius.button).fill(yes ? Color.clear : P.ink.opacity(configuration.isPressed ? 0.16 : 0.08)))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.button).stroke(yes ? P.canopy : P.hairlineStrong, lineWidth: yes ? 1.2 : 0.5))
+                .contentShape(Rectangle())
+        }
     }
 }

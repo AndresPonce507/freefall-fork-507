@@ -17,14 +17,27 @@ public final class UserInputTap {
     let clock: SessionClock
     var tap: CFMachPort?
     var source: CFRunLoopSource?
+    var motionTap: CFMachPort?
+    var motionSource: CFRunLoopSource?
+    private(set) var watchingMotion = false
+    private var motionRefusalLogged = false
+    /// Builds one listen-only tap for a mask; tests hand in a port of their own.
+    var makeTap: (CGEventMask) -> CFMachPort? = { _ in nil }
+    var log: (String) -> Void = { NSLog("Freefall: %@", $0) }
 
-    public init(clock: SessionClock) { self.clock = clock }
+    public init(clock: SessionClock) {
+        self.clock = clock
+        makeTap = { [unowned self] in self.systemTap($0) }
+    }
 
-    public static let mask: CGEventMask = {
-        let types: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown,
-                                    .leftMouseUp, .mouseMoved, .leftMouseDragged, .rightMouseDragged, .scrollWheel]
-        return types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
-    }()
+    private static func mask(_ types: [CGEventType]) -> CGEventMask {
+        types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
+    }
+
+    /// Keys (Esc), clicks and scrolls: heard always, by a tap that is built once.
+    static let keyMask = mask([.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseUp, .scrollWheel])
+    /// Mouse moves and drags fire all day: a second tap hears them only while a task runs.
+    static let motionMask = mask([.mouseMoved, .leftMouseDragged, .rightMouseDragged])
 
     /// Reduce a CGEvent to what the arbiter needs. Pure; tests feed synthetic events.
     public static func observe(_ type: CGEventType, _ event: CGEvent, time: Double) -> ObservedInput? {
@@ -67,34 +80,74 @@ public final class UserInputTap {
     /// returns false (and sets `error`) when the system refuses.
     @discardableResult
     public func start() -> Bool {
-        let ref = Unmanaged.passUnretained(self).toOpaque()
+        guard let t = makeTap(Self.keyMask) else {
+            error = "cannot create the input tap (grant Accessibility or Input Monitoring)"
+            return false
+        }
+        stop()
+        tap = t
+        source = attach(t)
+        if watchingMotion { setMotionTap(true) }
+        return true
+    }
+
+    /// Hear mouse moves and drags (a task is running) or stop hearing them.
+    /// Only the motion tap comes and goes; the tap that hears Esc is never replaced.
+    public func watchMotion(_ on: Bool) {
+        watchingMotion = on
+        if tap != nil { setMotionTap(on) }
+    }
+
+    private func setMotionTap(_ on: Bool) {
+        guard on != (motionTap != nil) else { return }
+        if on {
+            guard let t = makeTap(Self.motionMask) else {
+                if !motionRefusalLogged { log("mouse-move tap refused; Esc, keys and clicks are still heard") }
+                motionRefusalLogged = true
+                return
+            }
+            motionTap = t
+            motionSource = attach(t)
+        } else {
+            detach(motionTap, motionSource)
+            motionTap = nil
+            motionSource = nil
+        }
+    }
+
+    private func systemTap(_ mask: CGEventMask) -> CFMachPort? {
         let cb: CGEventTapCallBack = { _, type, event, refcon in
             guard let refcon else { return Unmanaged.passUnretained(event) }
             let me = Unmanaged<UserInputTap>.fromOpaque(refcon).takeUnretainedValue()
             if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                if let t = me.tap { CGEvent.tapEnable(tap: t, enable: true) }
+                for t in [me.tap, me.motionTap].compactMap({ $0 }) { CGEvent.tapEnable(tap: t, enable: true) }
             } else if let o = UserInputTap.observe(type, event, time: me.clock.now()) {
                 me.handle(o)
             }
             return Unmanaged.passUnretained(event)
         }
-        guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
-                                        eventsOfInterest: Self.mask, callback: cb, userInfo: ref)
-        else {
-            error = "cannot create the input tap (grant Accessibility or Input Monitoring)"
-            return false
-        }
-        tap = t
-        source = CFMachPortCreateRunLoopSource(nil, t, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        return CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
+                                 eventsOfInterest: mask, callback: cb, userInfo: Unmanaged.passUnretained(self).toOpaque())
+    }
+
+    private func attach(_ t: CFMachPort) -> CFRunLoopSource? {
+        let s = CFMachPortCreateRunLoopSource(nil, t, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), s, .commonModes)
         CGEvent.tapEnable(tap: t, enable: true)
-        return true
+        return s
+    }
+
+    private func detach(_ t: CFMachPort?, _ s: CFRunLoopSource?) {
+        if let t { CGEvent.tapEnable(tap: t, enable: false); CFMachPortInvalidate(t) }
+        if let s { CFRunLoopRemoveSource(CFRunLoopGetMain(), s, .commonModes) }
     }
 
     public func stop() {
-        if let t = tap { CGEvent.tapEnable(tap: t, enable: false) }
-        if let s = source { CFRunLoopRemoveSource(CFRunLoopGetMain(), s, .commonModes) }
+        detach(tap, source)
+        detach(motionTap, motionSource)
         tap = nil
         source = nil
+        motionTap = nil
+        motionSource = nil
     }
 }

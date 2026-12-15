@@ -4,105 +4,16 @@ import Foundation
 /// the wording is tested and the same in onboarding, the popover and the
 /// menu bar.
 public enum Disclosure {
-    /// The company that receives data for a brain vendor prefix; nil when
-    /// nothing leaves the Mac (a local model, the scripted Demo).
-    public static func company(vendor: String) -> String? {
-        switch vendor.lowercased() {
-        case "openrouter": return "OpenRouter"
-        case "openai", "openai-realtime", "realtime": return "OpenAI"
-        case "chatgpt", "codex": return "OpenAI"  // ChatGPT plan: screenshots go to OpenAI through the Codex CLI
-        case "anthropic": return "Anthropic"
-        case "gemini", "gemini-live", "gemini-computer-use": return "Google"
-        case "dashscope", "qwen", "qwen-omni": return "Alibaba Cloud"
-        default: return nil
-        }
+    public static let anthropic = "Anthropic"
+
+    /// Who receives data while Freefall runs: Anthropic through the Claude plan, nobody for the
+    /// Demo. An old or unknown provider name reads as the Claude plan, so it can never read as
+    /// "stays on this Mac".
+    public static func recipients(provider: String) -> [String] {
+        BrainLaunch.provider(named: provider).scripted ? [] : [anthropic]
     }
 
-    /// The company behind a routed model id (`google/gemini-3.1-flash-lite`
-    /// on OpenRouter -> Google); nil when the prefix is unknown.
-    public static func modelCompany(_ model: String) -> String? {
-        guard let prefix = model.split(separator: "/").first, model.contains("/") else { return nil }
-        switch prefix.lowercased() {
-        case "google": return "Google"
-        case "openai": return "OpenAI"
-        case "anthropic": return "Anthropic"
-        case "meta-llama", "meta": return "Meta"
-        case "mistralai", "mistral": return "Mistral"
-        case "qwen": return "Alibaba Cloud"
-        case "x-ai", "xai": return "xAI"
-        case "deepseek": return "DeepSeek"
-        case "moonshotai": return "Moonshot AI"
-        case "z-ai": return "Zhipu AI"
-        case "amazon": return "Amazon"
-        case "microsoft": return "Microsoft"
-        case "cohere": return "Cohere"
-        default: return nil
-        }
-    }
-
-    /// The planner's recipient as people read it: "OpenAI", or for a router
-    /// that passes the request on, "OpenRouter (Google model)".
-    public static func plannerName(provider: String, model: String?) -> String? {
-        guard let company = company(vendor: BrainLaunch.provider(named: provider).vendor) else { return nil }
-        guard let model, let routed = modelCompany(model), routed != company else { return company }
-        return "\(company) (\(routed) model)"
-    }
-
-    /// Who receives data while Freefall runs: the planner's company (with the
-    /// model's company when a router forwards it), the Live model's (pass it
-    /// only while Live is on), and OpenAI when its key is saved
-    /// (push-to-talk speech-to-text and the safety check).
-    /// `localBaseURL`: where the Local (Ollama) model runs. Only a loopback
-    /// address keeps frames on this Mac; any other host is named.
-    public static func recipients(provider: String, model: String? = nil, liveProvider: String?, openAIKey: Bool,
-                                  localBaseURL: String? = nil) -> [String] {
-        var out: [String] = []
-        func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
-        add(plannerName(provider: provider, model: model))
-        if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
-        if let live = liveProvider, let vendor = live.split(separator: ":").first { add(company(vendor: String(vendor))) }
-        if openAIKey { add("OpenAI") }
-        return out
-    }
-
-    /// True for localhost and loopback addresses (127.0.0.0/8, ::1), the same
-    /// rule the brain uses; any other name may resolve off this Mac.
-    public static func isLoopback(host: String) -> Bool {
-        let h = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        if h == "localhost" || h == "::1" || h == "0:0:0:0:0:0:0:1" { return true }
-        let parts = h.split(separator: ".", omittingEmptySubsequences: false)
-        return parts.count == 4 && parts[0] == "127" && parts.allSatisfy { UInt8($0) != nil }
-    }
-
-    /// The Local model's server when it is not on this Mac ("the Ollama
-    /// server at gpu-box.lan"); nil for the default or a loopback address.
-    public static func localServer(baseURL: String?) -> String? {
-        guard let raw = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
-        guard let host = URL(string: raw)?.host, !host.isEmpty else { return "the Ollama server at \(raw)" }
-        return isLoopback(host: host) ? nil : "the Ollama server at \(host)"
-    }
-
-    /// The Ollama base URL the brain the app starts will use: the
-    /// FREEFALL_OLLAMA_BASE_URL variable, else `ollama` under
-    /// `[base_urls]` (or `base_urls.ollama`) in the brain's config file.
-    public static func ollamaBaseURL(env: [String: String], configText: String?) -> String? {
-        if let v = env["FREEFALL_OLLAMA_BASE_URL"], !v.isEmpty { return v }
-        guard let text = configText else { return nil }
-        var section = ""
-        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
-            let t = line.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("[") { section = t.trimmingCharacters(in: CharacterSet(charactersIn: "[] ")); continue }
-            guard let eq = t.firstIndex(of: "=") else { continue }
-            let key = t[..<eq].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\"", with: "")
-            let value = t[t.index(after: eq)...].trimmingCharacters(in: .whitespaces)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-            if (section == "base_urls" && key == "ollama") || (section.isEmpty && key == "base_urls.ollama") { return value }
-        }
-        return nil
-    }
-
-    /// "OpenAI", "OpenAI and Google", "OpenRouter, Google and OpenAI".
+    /// Names for a sentence: "A", "A and B", "A, B and C".
     public static func list(_ names: [String]) -> String {
         switch names.count {
         case 0: return ""
@@ -119,20 +30,9 @@ public enum Disclosure {
         return "Freefall sends your screen, your voice and the text of the app you are using to \(list(recipients)), while it is running."
     }
 
-    /// The first-run screen for the current setup. The Live model's company
-    /// is named only while Live is on: with Live off nothing goes to it, so
-    /// the Demo model with Live off and no OpenAI key stays on this Mac.
-    /// Turning Live on later asks again with it named (`Consent`).
-    public static func firstRun(provider: String, model: String?, liveProvider: String, liveOn: Bool,
-                                openAIKey: Bool, localBaseURL: String? = nil) -> String {
-        firstRun(recipients: recipients(provider: provider, model: model, liveProvider: liveOn ? liveProvider : nil,
-                                        openAIKey: openAIKey, localBaseURL: localBaseURL))
-    }
-
     /// What the user agreed to: the set of companies named in the disclosure
-    /// they accepted (nil before the first acceptance). Turning Live on or
-    /// switching the model can add a company; nothing goes to it until the
-    /// user accepts a disclosure that names it.
+    /// they accepted (nil before the first acceptance). Nothing goes to a
+    /// company until the user accepts a disclosure that names it.
     public struct Consent: Equatable, Sendable {
         public private(set) var accepted: Set<String>?
 
@@ -159,12 +59,11 @@ public enum Disclosure {
         /// The stored form (sorted names), nil before the first acceptance.
         public var stored: [String]? { accepted.map { $0.sorted() } }
 
-        /// From UserDefaults. `legacyAccepted` is the old plain flag: an
-        /// install that accepted before the set existed agreed to what that
-        /// screen named, `legacyRecipients`.
-        public static func load(stored: [String]?, legacyAccepted: Bool, legacyRecipients: () -> [String]) -> Consent {
+        /// From UserDefaults. The old plain flag predates the Claude plan and
+        /// never named Anthropic, so it covers no company.
+        public static func load(stored: [String]?, legacyAccepted: Bool) -> Consent {
             if let stored { return Consent(accepted: Set(stored)) }
-            return legacyAccepted ? Consent(accepted: Set(legacyRecipients())) : Consent()
+            return legacyAccepted ? Consent(accepted: []) : Consent()
         }
     }
 
@@ -177,9 +76,9 @@ public enum Disclosure {
     public static let privateModeHint = "Private mode sends only the windows of one app you pick."
 
     /// The menu-bar line. While Freefall works on something (a task, push to
-    /// talk, Live): "Screen → OpenAI", "Safari → OpenAI, Google". While idle
+    /// talk): "Screen → Anthropic", "Safari → Anthropic". While idle
     /// frames stay with the brain on this Mac until you ask: "Shared with
-    /// OpenAI when you ask".
+    /// Anthropic when you ask".
     public static func menuBarTitle(capture: CaptureMode, targetApp: String?, recipients: [String], active: Bool = true) -> String {
         let app = targetApp.flatMap { $0.isEmpty ? nil : $0 }
         if capture == .app && app == nil { return "Private: no app picked" }

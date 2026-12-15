@@ -127,32 +127,47 @@ public final class MicrophonePermission: ObservableObject {
 }
 
 /// Microphone -> 24 kHz mono PCM16 chunks. Starting it opens the mic (and may
-/// prompt for permission); nothing starts it until the user holds the talk key.
+/// prompt for permission); nothing starts it until the user presses the talk key.
 public final class MicStreamer {
     let engine = AVAudioEngine()
     var converter: PCMConverter?
     var chunker = PCMChunker()
     public var onChunk: ((Data) -> Void)?
     public var onLevel: ((Double) -> Void)?
+    /// The engine could not carry on after the sound device changed.
+    public var onFailure: ((Error) -> Void)?
     public private(set) var running = false
+    private var tapped = false
+    private var changes: NSObjectProtocol?
 
-    public init() {}
+    public init() {
+        changes = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            self?.deviceChanged()
+        }
+    }
+
+    deinit { changes.map(NotificationCenter.default.removeObserver) }
 
     public static var permission: AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .audio) }
+    public var permission: AVAuthorizationStatus { Self.permission }
+
+    /// Get the engine ready before the first press, so the first word is not cut. Never asks for permission.
+    public func prepare() {
+        guard permission == .authorized, !running, !tapped else { return }
+        installTap()
+        engine.prepare()
+    }
 
     public func start() throws {
         guard !running else { return }
-        let input = engine.inputNode
-        let fmt = input.outputFormat(forBus: 0)
-        converter = PCMConverter(from: fmt)
-        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
+        if !tapped { installTap() }
         try engine.start()
         running = true
     }
 
     public func stop() {
         guard running else { return }
-        engine.inputNode.removeTap(onBus: 0)
+        removeTap()
         engine.stop()
         running = false
         if let tail = chunker.flush() { onChunk?(tail) }
@@ -164,5 +179,29 @@ public final class MicStreamer {
         guard let samples = converter?.convert(buf), !samples.isEmpty else { return }
         onLevel?(AudioLevel.level(samples))
         for c in chunker.push(samples) { onChunk?(c) }
+    }
+
+    private func installTap() {
+        let input = engine.inputNode
+        let fmt = input.outputFormat(forBus: 0)
+        converter = PCMConverter(from: fmt)
+        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
+        tapped = true
+    }
+
+    private func removeTap() {
+        engine.inputNode.removeTap(onBus: 0)
+        tapped = false
+    }
+
+    /// Headphones in or out: the engine stopped itself. Carry on with the new device, keeping the sound so far.
+    private func deviceChanged() {
+        removeTap()
+        guard running else { return }
+        installTap()
+        do { try engine.start() } catch {
+            running = false
+            onFailure?(error)
+        }
     }
 }

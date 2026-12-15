@@ -4,46 +4,29 @@ import Testing
 @Suite struct BrainLaunchTests {
     static let fake = "sk-or-v1-" + String(repeating: "x", count: 16)  // synthetic, built at runtime
     @Test func providerSpecUsesModelOrDefault() {
-        #expect(BrainLaunch.spec(provider: "OpenRouter", model: "google/gemini-3.1-flash-lite") == "openrouter:google/gemini-3.1-flash-lite")
-        #expect(BrainLaunch.spec(provider: "Anthropic", model: "  ") == "anthropic:claude-haiku-5-5")
-        #expect(BrainLaunch.spec(provider: "Local", model: "llava") == "ollama:llava")
+        #expect(BrainLaunch.providers.map(\.name) == ["Claude plan", "Demo"])
+        #expect(BrainLaunch.spec(provider: "Claude plan", model: "  ") == "claude-plan:claude-sonnet-5-5")
         #expect(BrainLaunch.spec(provider: "Demo", model: "") == "fake:demo")
-        #expect(BrainLaunch.spec(provider: "openai", model: "gpt-6-luna") == "openai:gpt-6-luna")
-        #expect(BrainLaunch.keyAccounts == ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"])
-        #expect(BrainLaunch.provider(named: "Demo").keyAccount == nil)
     }
 
-    @Test func brainGetsTheSelectedProvidersKeyNotEveryKey() {
-        #expect(BrainLaunch.brainKeyAccounts(provider: "OpenRouter", liveProvider: "gemini-live:gemini-4-live")
-            == ["OPENROUTER_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"])
-        #expect(BrainLaunch.brainKeyAccounts(provider: "Anthropic", liveProvider: "openai-realtime:gpt-realtime")
-            == ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"])
-        #expect(BrainLaunch.brainKeyAccounts(provider: "Demo", liveProvider: "gemini-live:x") == ["GEMINI_API_KEY", "OPENAI_API_KEY"])
-        #expect(!BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x").contains("OPENROUTER_API_KEY"))
+    @Test func migrated_old_choice_becomes_claude_plan() {
+        let consent = Disclosure.Consent(accepted: ["Anthropic"])
+        for old in ["ChatGPT plan", "OpenAI", "Gemini", "Local", "nonsense", "Claude plan"] {
+            #expect(BrainLaunch.migrated(stored: old, consent: consent) == .use("Claude plan"), "\(old)")
+        }
     }
 
-    @Test func childEnvironmentCarriesKeysAndOnlyTheirNames() {
-        let env = BrainLaunch.childEnvironment(base: ["PATH": "/usr/bin", "OPENAI_API_KEY": "inherited"],
-                                               keys: ["OPENROUTER_API_KEY": Self.fake, "OPENAI_API_KEY": ""])
-        #expect(env["OPENROUTER_API_KEY"] == Self.fake)
-        #expect(env["OPENAI_API_KEY"] == "inherited")  // an empty Keychain value never blanks the environment
-        #expect(env["FREEFALL_APP_KEYS"] == "OPENROUTER_API_KEY")
-        #expect(env["FREEFALL_EXIT_WITH_APP"] == "1" && env["PYTHONUNBUFFERED"] == "1" && env["PATH"] == "/usr/bin")
-        #expect(BrainLaunch.childEnvironment(base: [:], keys: [:])["FREEFALL_APP_KEYS"] == "")
+    @Test func migration_waits_when_consent_lacks_anthropic() {
+        for consent in [Disclosure.Consent(accepted: ["OpenAI"]), Disclosure.Consent(accepted: []), Disclosure.Consent()] {
+            for (old, want) in [("ChatGPT plan", BrainLaunch.Migrated.askFirst), ("Gemini", .askFirst), ("Demo", .use("Demo"))] {
+                #expect(BrainLaunch.migrated(stored: old, consent: consent) == want, "\(old)")
+            }
+        }
     }
 
-    @Test func keyFingerprintChangesWithTheKey() {
-        let a = BrainLaunch.fingerprint(["OPENROUTER_API_KEY": "one"])
-        #expect(a == BrainLaunch.fingerprint(["OPENROUTER_API_KEY": "one", "OPENAI_API_KEY": ""]))
-        #expect(a != BrainLaunch.fingerprint(["OPENROUTER_API_KEY": "two"]))
-        #expect(a != BrainLaunch.fingerprint([:]))
-    }
-
-    @Test func externalBrainNoteSaysKeysStayInTheApp() {
-        let n = BrainLaunch.externalBrainNote(brainURL: "ws://127.0.0.1:8765/v1/session", provider: "OpenRouter", keySaved: true)
-        #expect(n.contains("already running") && n.contains("started outside the app") && n.contains("OPENROUTER_API_KEY"))
-        #expect(!BrainLaunch.externalBrainNote(brainURL: "u", provider: "OpenRouter", keySaved: false).contains("outside the app"))
-        #expect(!BrainLaunch.externalBrainNote(brainURL: "u", provider: "Demo", keySaved: true).contains("key"))
+    @Test func childEnvironmentAddsOnlyTheExitAndOutputSwitches() {
+        let env = BrainLaunch.childEnvironment(base: ["PATH": "/usr/bin"])
+        #expect(env == ["PATH": "/usr/bin", "FREEFALL_EXIT_WITH_APP": "1", "PYTHONUNBUFFERED": "1"])
     }
 
     @Test func redactScrubsKeysAndTokenShapes() {
@@ -65,10 +48,10 @@ import Testing
         #expect(BrainLaunch.provider(named: "Demo").scripted)
         #expect(BrainLaunch.providers.filter(\.scripted).map(\.name) == ["Demo"])
         // Real models keep the requested mode; Drive still needs consent.
-        #expect(BrainLaunch.effectiveMode(requested: .drive, provider: "OpenAI", driveConsent: true) == .drive)
-        #expect(BrainLaunch.effectiveMode(requested: .drive, provider: "OpenAI", driveConsent: false) == .background)
-        #expect(BrainLaunch.effectiveMode(requested: .background, provider: "Local", driveConsent: false) == .background)
-        #expect(BrainLaunch.effectiveMode(requested: .dryRun, provider: "Gemini", driveConsent: true) == .dryRun)
+        #expect(BrainLaunch.effectiveMode(requested: .drive, provider: "Claude plan", driveConsent: true) == .drive)
+        #expect(BrainLaunch.effectiveMode(requested: .drive, provider: "Claude plan", driveConsent: false) == .background)
+        #expect(BrainLaunch.effectiveMode(requested: .background, provider: "Claude plan", driveConsent: false) == .background)
+        #expect(BrainLaunch.effectiveMode(requested: .dryRun, provider: "Claude plan", driveConsent: true) == .dryRun)
     }
 
     @Test func onlyLocalURLsAreStarted() {
@@ -112,4 +95,10 @@ import Testing
         #expect(BrainLaunch.explain(logTail: "boom\nValueError: bad provider\n\n", port: 1) == "The brain stopped: ValueError: bad provider")
         #expect(BrainLaunch.explain(logTail: "", port: 1).contains("brain.log"))
     }
+}
+
+@Test func aFullDiskIsNamedWhenTheBrainCannotStart() {
+    let tail = "Traceback (most recent call last):\nOSError: [Errno 28] No space left on device\nCurrent thread 0x1 (most recent call first):\n  <no Python frame>"
+    let said = BrainLaunch.explain(logTail: tail, port: 50000)
+    #expect(said.localizedCaseInsensitiveContains("disk"), "he reads: \(said)")
 }

@@ -1,8 +1,9 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// Transparent panel covering one screen at screen-saver level. Click-through
-/// everywhere except over a pill (stop, cancel, now): `OverlayController`
+/// everywhere except over a button (stop, cancel, now): `OverlayController`
 /// turns mouse events on only while the pointer is over one. Never activates
 /// Freefall. `sharingType = .none` keeps it out of ScreenCaptureKit unless the
 /// user lets the model see Freefall.
@@ -40,9 +41,10 @@ struct PillFrameKey: PreferenceKey {
     }
 }
 
-/// Everything drawn on one screen: ink, trail, ripple, buddy, bubble, pill.
+/// Everything drawn on one screen: ink, trail, ripple, buddy (CLI only) and the top-centre icon.
 struct OverlayRootView: View {
     @ObservedObject var model: BuddyModel
+    let display: CGDirectDisplayID
     /// Quartz origin of this screen (global points, top-left).
     let origin: CGPoint
     let size: CGSize
@@ -52,7 +54,6 @@ struct OverlayRootView: View {
     var body: some View {
         let pose = model.pose
         let tip = local(pose.tip)
-        let center = CGPoint(x: tip.x + Theme.Buddy.tipToCenter.width, y: tip.y + Theme.Buddy.tipToCenter.height)
         let onThisScreen = CGRect(origin: .zero, size: size).insetBy(dx: -60, dy: -60).contains(tip)
         ZStack(alignment: .topLeading) {
             Color.clear
@@ -76,38 +77,27 @@ struct OverlayRootView: View {
                     .position(local(r.point))
                     .allowsHitTesting(false)
             }
-            if model.visible && onThisScreen {
-                BuddyView(state: model.state, micLevel: model.micLevel, time: pose.time, breath: pose.breath,
+            if model.companion && onThisScreen {
+                BuddyView(state: model.state, micLevel: model.micLevel, time: pose.time,
                           burst: model.burstStart.map { pose.time - $0 })
                     .scaleEffect(pose.scale, anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
                     .rotationEffect(.degrees(pose.tilt), anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
                     .position(x: tip.x - 3 + 14 + pose.shake, y: tip.y - 3 + 14)
                     .allowsHitTesting(false)
-                if let b = model.bubble {
-                    let flip = center.x + 24 + 240 > size.width
-                    let w: CGFloat = 264, h: CGFloat = 140
-                    // Tail tip sits 16 pt from the body centre (bubble edge 24 pt).
-                    let x = flip ? center.x - 16 - w / 2 : center.x + 16 + w / 2
-                    SpeechBubble(bubble: b, time: pose.time, tailOnLeft: !flip)
-                        .frame(width: w, height: h, alignment: flip ? .trailing : .leading)
-                        .position(x: x, y: center.y)
-                        .allowsHitTesting(false)
-                }
-                // Pill: centred on the body centre, its centre 22 pt + half height below it.
-                PillContent(model: model, time: pose.time)
-                    .background(GeometryReader { g in
-                        Color.clear.preference(key: PillFrameKey.self, value: g.frame(in: .named("overlay")))
-                    })
-                    .frame(width: 600, height: 60)
-                    .position(x: center.x, y: center.y + Theme.Buddy.pillGap + 15)
+            }
+            if let spot = model.topSpot, spot.display == display {
+                TopIcon(model: model, time: pose.time)
+                    .padding(.top, spot.y)
+                    .frame(width: size.width, height: size.height, alignment: .top)
+                    .transition(TopIcon.transition)
             }
         }
+        .animation(.easeOut(duration: 0.25), value: model.topSpot)
         .coordinateSpace(name: "overlay")
         .frame(width: size.width, height: size.height)
         .onPreferenceChange(PillFrameKey.self) { r in
-            model.pillRect = r.isNull ? nil : r.offsetBy(dx: origin.x, dy: origin.y)
+            model.pillReported(r.isNull ? nil : r.offsetBy(dx: origin.x, dy: origin.y), on: display)
         }
-        .accessibilityHidden(model.confirm == nil)
     }
 }
 
@@ -183,30 +173,14 @@ struct InkLayer: View {
     }
 }
 
-/// Confirmation pill when a confirm is pending, else the label pill.
-struct PillContent: View {
-    @ObservedObject var model: BuddyModel
-    let time: Double
-    var body: some View {
-        Group {
-            if let c = model.confirm {
-                ConfirmPill(summary: c.summary, remaining: c.remaining(at: time), total: c.total, hovering: c.hoverStart != nil,
-                            onApprove: { model.answerConfirm(true) }, onCancel: { model.answerConfirm(false) })
-                    .onHover { model.hoverConfirm($0) }
-            } else if model.state != .idle && !model.labelText.isEmpty {
-                LabelPill(state: model.state, text: model.labelText, time: time, onStop: { model.onStop?() })
-            }
-        }
-        .animation(Theme.Motion.snappy, value: model.state)
-    }
-}
-
-/// Owns the overlay windows and steps the model at 60 Hz.
+/// Owns the overlay windows and steps the model at 60 Hz while something moves.
 public final class OverlayController {
     public let model: BuddyModel
     var panels: [OverlayPanel] = []
     var timer: Timer?
     var observer: NSObjectProtocol?
+    var wakeLink: AnyCancellable?
+    var moveMonitors: [Any] = []
 
     public init(model: BuddyModel = BuddyModel()) {
         self.model = model
@@ -214,22 +188,40 @@ public final class OverlayController {
 
     public func show() {
         rebuild()
-        timer?.invalidate()
-        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.step() }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
+        if wakeLink == nil {
+            // Any change to the model, a moved pointer or a new pill starts the step again.
+            model.onWake = { [weak self] in self?.wake() }
+            wakeLink = model.objectWillChange.sink { [weak self] _ in self?.wake() }
+            moveMonitors = [
+                NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in self?.wake() },
+                NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] e in self?.wake(); return e },
+            ].compactMap { $0 }
+        }
         if observer == nil {
             observer = NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
             ) { [weak self] _ in self?.rebuild() }
         }
+        wake()
     }
 
     public func hide() {
         timer?.invalidate()
         timer = nil
+        wakeLink = nil
+        model.onWake = nil
+        moveMonitors.forEach { NSEvent.removeMonitor($0) }
+        moveMonitors = []
         panels.forEach { $0.orderOut(nil) }
         OwnWindows.setTakingClicks([])
+    }
+
+    /// Starts the 60 Hz step unless it runs already.
+    func wake() {
+        guard timer == nil else { return }
+        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.step() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
     }
 
     /// Let the model see Freefall: include the overlay in screen capture.
@@ -246,6 +238,7 @@ public final class OverlayController {
     public var windowNumbers: [Int] { panels.map(\.windowNumber) }
 
     func rebuild() {
+        model.topSpot = nil  // placed again on the next step: its screen may be gone
         for p in panels {
             p.orderOut(nil)
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)  // the number may go to another window of ours
@@ -254,7 +247,7 @@ public final class OverlayController {
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
             let p = OverlayPanel(screen: screen, displayID: id)
             let b = CGDisplayBounds(id)
-            let host = NSHostingView(rootView: OverlayRootView(model: model, origin: b.origin, size: b.size))
+            let host = NSHostingView(rootView: OverlayRootView(model: model, display: id, origin: b.origin, size: b.size))
             p.contentView = host
             p.orderFrontRegardless()
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: p.ignoresMouseEvents)
@@ -265,6 +258,9 @@ public final class OverlayController {
     func step() {
         let pointer = Displays.pointer
         model.advance(pointer: pointer)
+        if model.shows != (model.topSpot != nil) || model.confirm != nil {
+            model.placeTop(pointer: pointer, screens: TopScreen.all)
+        }
         // Clicks pass through except over a pill.
         let pill = model.pillRect?.insetBy(dx: -2, dy: -2)
         // The pill takes clicks once the pointer reaches it, so drive mode
@@ -273,6 +269,10 @@ public final class OverlayController {
         let overPill = pill?.contains(pointer) ?? false
         for p in panels where p.ignoresMouseEvents == overPill {
             p.ignoresMouseEvents = !overPill
+        }
+        if !model.isMoving {
+            timer?.invalidate()
+            timer = nil
         }
     }
 }

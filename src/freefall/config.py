@@ -5,9 +5,9 @@ Lookup order (later wins): defaults, ~/.config/freefall/config.toml,
 working-directory file may not set keys, endpoints or safety settings
 (CWD_CONFIG_UNTRUSTED).
 
-API keys are never stored in config. Config only names the environment
-variable that holds each key, so `secret-run exec --use NAME` style injection
-works without the key touching disk.
+Freefall thinks only with the user's Claude plan, so the one key it knows is
+the optional dexter-server key. Config only names the environment variable
+that holds it; the key never touches disk.
 """
 from __future__ import annotations
 
@@ -18,32 +18,9 @@ import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
-# vendor -> env var names tried in order
-DEFAULT_KEY_ENVS: dict[str, list[str]] = {
-    "openai": ["OPENAI_API_KEY"],
-    "anthropic": ["ANTHROPIC_API_KEY", "CLAUDE_API_KEY"],
-    "gemini": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-    "openrouter": ["OPENROUTER_API_KEY"],
-    "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
-    "deepgram": ["DEEPGRAM_API_KEY"],
-    "typesafe": ["TYPESAFE_API_KEY"],
-    "dashscope": ["DASHSCOPE_API_KEY"],
-    # Bearer key of a dexter-server started with DEXTER_SERVER_KEY (optional).
-    "dexter": ["FREEFALL_DEXTER_KEY"],
-}
-
-DEFAULT_BASE_URLS: dict[str, str] = {
-    "openai": "https://api.openai.com/v1",
-    "anthropic": "https://api.anthropic.com/v1",
-    "gemini": "https://generativelanguage.googleapis.com/v1beta",
-    "openrouter": "https://openrouter.ai/api/v1",
-    "ollama": "http://localhost:11434/v1",
-    "lmstudio": "http://localhost:1234/v1",
-    "vllm": "http://localhost:8000/v1",
-    "openai-compatible": "http://localhost:8000/v1",
-}
+# vendor -> env var names tried in order. Bearer key of a dexter-server started with DEXTER_SERVER_KEY (optional).
+DEFAULT_KEY_ENVS: dict[str, list[str]] = {"dexter": ["FREEFALL_DEXTER_KEY"]}
 
 FREEFALL_ENVS = {
     "FREEFALL_POINTER": "pointer",
@@ -58,14 +35,14 @@ CONFIG_PATHS = [
     CWD_CONFIG,
 ]
 # A config file in the working directory can ride along with a cloned repo.
-# It may not reroute API traffic or screen frames, pick which env vars are
-# read as keys, weaken the safety check, or choose a program to run (codex_bin).
+# It may not reroute screen frames, pick which env vars are read as keys,
+# weaken the safety check, or choose a program to run (claude_bin).
 # The user config and an explicit --config path keep full trust; environment
 # variables still apply.
 CWD_CONFIG_UNTRUSTED = frozenset({
-    "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s",
+    "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s",
     "confirmations",
-    "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin",
+    "pointer", "dexter_url", "dexter_allow_cleartext", "claude_bin",
 })
 
 
@@ -80,34 +57,10 @@ def _is_loopback(host: str | None) -> bool:
         return False  # any other name may resolve off this Mac
 
 
-def check_base_url(vendor: str, url: str) -> None:
-    """Raise ValueError for a provider URL that would leak keys or screenshots.
-
-    Keys and frames go to this URL. Credentials in the URL end up in logs, and
-    cleartext http to another host sends both over the network unencrypted.
-    The error never echoes the URL, which may hold a credential.
-    """
-    try:
-        parts = urlsplit(url)
-        host = parts.hostname
-        _ = parts.port  # raises on a malformed port
-    except ValueError:
-        raise ValueError(f"base URL for {vendor!r} is not a valid URL") from None
-    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
-        raise ValueError(f"base URL for {vendor!r} must not contain credentials")
-    if parts.scheme not in ("http", "https") or not host:
-        raise ValueError(f"base URL for {vendor!r} must be an http:// or https:// URL")
-    if parts.scheme == "http" and not _is_loopback(host) and os.environ.get("FREEFALL_ALLOW_CLEARTEXT_BASE_URL") != "1":
-        raise ValueError(
-            f"base URL for {vendor!r} uses cleartext http:// to {host!r}, which would send keys and screenshots "
-            "unencrypted; use https://, an SSH tunnel to a local port, or set FREEFALL_ALLOW_CLEARTEXT_BASE_URL=1"
-        )
-
-
 @dataclass
 class Config:
-    provider: str = "openrouter:google/gemini-3.1-flash-lite"
-    decider: str = "openai:gpt-6-luna"
+    provider: str = "claude-plan"
+    decider: str = "local"
     dry_run: bool = True
 
     # capture
@@ -121,9 +74,9 @@ class Config:
     exclude_bundle_ids: list[str] = field(default_factory=list)
 
     # brain
-    max_turns: int = 6
-    max_seconds: float = 120.0
-    max_tokens: int = 600
+    max_turns: int = 12
+    max_seconds: float = 300.0
+    max_tokens: int = 1500
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
@@ -161,12 +114,9 @@ class Config:
     grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
     live_silence_ms: int = 300  # end-of-speech silence before the live model answers
 
-    # ChatGPT plan (provider "chatgpt:"): runs the user's own Codex CLI. Off
-    # unless that provider is picked. "" = find a trusted `codex` in the usual
-    # install folders, then absolute PATH folders; else an absolute path. Never
-    # installed or downloaded by Freefall, and never set by ./freefall.toml.
-    codex_bin: str = ""
-    codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
+    # Claude plan (provider "claude-plan:"): runs the user's own Claude CLI. "" = find a trusted `claude` in the usual
+    # install folders, then absolute PATH folders; else an absolute path. Never set by ./freefall.toml.
+    claude_bin: str = ""
 
     # storage
     runs_dir: str = "runs"
@@ -174,7 +124,6 @@ class Config:
     data_dir: str = str(Path.home() / ".freefall")
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
-    base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))
 
     # ---- secrets (never stored, read from env at call time) ----
     def api_key(self, vendor: str) -> str | None:
@@ -183,20 +132,6 @@ class Config:
             if value:
                 return value
         return None
-
-    def api_key_source(self, vendor: str) -> str | None:
-        """Name of the env var that supplies the key (never the value)."""
-        for name in self.key_envs.get(vendor, []):
-            if os.environ.get(name):
-                return name
-        return None
-
-    def base_url(self, vendor: str) -> str:
-        env = os.environ.get(f"FREEFALL_{vendor.upper().replace('-', '_')}_BASE_URL")
-        url = (env or self.base_urls.get(vendor) or "").rstrip("/")
-        if url:
-            check_base_url(vendor, url)
-        return url
 
     def set_key_env(self, vendor: str, env_name: str) -> None:
         from .redact import remember_env
@@ -252,8 +187,6 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
         if key == "keys" and isinstance(value, dict):
             for vendor, env_name in value.items():
                 cfg.set_key_env(vendor, str(env_name))
-        elif key == "base_urls" and isinstance(value, dict):
-            cfg.base_urls.update({k: str(v) for k, v in value.items()})
         elif key in names:
             setattr(cfg, key, _checked(key, getattr(cfg, key), value))
 
@@ -312,7 +245,7 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
 
 
 def split_spec(spec: str) -> tuple[str, str]:
-    """"openrouter:google/gemini-2.5-flash" -> ("openrouter", "google/gemini-2.5-flash")."""
+    """"claude-plan:claude-sonnet-5-5" -> ("claude-plan", "claude-sonnet-5-5")."""
     vendor, sep, rest = spec.partition(":")
     if not sep:
         return vendor.strip().lower(), ""

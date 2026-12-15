@@ -1,79 +1,82 @@
+import Foundation
 import Testing
 @testable import FreefallCore
 
+extension Command {
+    /// The verb and arguments the way protocol/commands.cases.json writes them (the engine's names).
+    var wire: [Any] {
+        switch self {
+        case .move(let x, let y): return ["move", ["x": x, "y": y]]
+        case .double(let x, let y): return ["double", ["x": x, "y": y]]
+        case .click(let x, let y, let b, let n): return ["click", ["x": x, "y": y, "button": b.rawValue, "count": n] as [String: Any]]
+        case .drag(let x1, let y1, let x2, let y2): return ["drag", ["x1": x1, "y1": y1, "x2": x2, "y2": y2]]
+        case .scroll(let x, let y, let dx, let dy): return ["scroll", ["x": x, "y": y, "dx": dx, "dy": dy]]
+        case .type(let t): return ["type", ["text": t]]
+        case .press(let k): return ["press", ["keys": k]]
+        case .hold(let k): return ["hold", ["key": k, "modifier": true] as [String: Any]]
+        case .release(let k): return ["release", (k == "all" ? ["key": k] : ["key": k, "modifier": Keys.isModifier(k)]) as [String: Any]]
+        case .holdMouse(let b): return ["hold", ["key": "mouse", "button": b.rawValue, "modifier": false] as [String: Any]]
+        case .releaseMouse: return ["release", ["key": "mouse", "button": "left", "modifier": false] as [String: Any]]
+        case .wait(let ms): return ["wait", ["ms": ms]]
+        case .inspect(let x, let y, let w, let h): return ["inspect", ["x": x, "y": y, "w": w, "h": h]]
+        case .say(let t): return ["say", ["text": t]]
+        case .done(let t): return ["done", ["text": t]]
+        case .note(let t): return ["note", ["text": t]]
+        case .taskAdd(let t): return ["task", ["op": "add", "text": t]]
+        case .taskActivate(let id): return ["task", ["op": "activate", "id": id] as [String: Any]]
+        case .taskDone(let id): return ["task", ["op": "done", "id": id] as [String: Any]]
+        case .pressElement(let n): return ["el_press", ["el": n]]
+        case .typeElement(let n, let t): return ["el_type", ["el": n, "text": t] as [String: Any]]
+        case .focusElement(let n): return ["el_focus", ["el": n]]
+        case .open(let t): return ["open", ["text": t]]
+        case .findFile(let n): return ["file_find", ["text": n]]
+        case .menuRun(let s): return ["menu_run", ["text": s]]
+        case .pointAt(let x, let y, let l): return ["point_at", ["x": x, "y": y, "label": l] as [String: Any]]
+        case .pointElement(let n, let l): return ["el_point", ["el": n, "label": l] as [String: Any]]
+        case .circle(let x, let y, let r): return ["circle", ["x": x, "y": y, "r": r]]
+        case .arrow(let x1, let y1, let x2, let y2): return ["arrow", ["x1": x1, "y1": y1, "x2": x2, "y2": y2]]
+        case .highlight(let x, let y, let w, let h): return ["highlight", ["x": x, "y": y, "w": w, "h": h]]
+        case .clearInk: return ["clear", [String: Any]()]
+        }
+    }
+}
+
+/// The lines in protocol/commands.cases.json, read by tests/test_commands.py as well.
 @Suite struct ParserTests {
-    func cmd(_ s: String, w: Int? = nil, h: Int? = nil) -> Command? { CommandParser.parse(s, width: w, height: h)?.command }
-    func rejected(_ s: String, w: Int? = nil, h: Int? = nil) -> String? {
-        if case .rejected(let r)? = CommandParser.parse(s, width: w, height: h)?.result { return r }
-        return nil
+    static func cases() throws -> [[String: Any]] {
+        var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        while !FileManager.default.fileExists(atPath: dir.appendingPathComponent("protocol/commands.cases.json").path) {
+            guard dir.path != "/" else { throw CocoaError(.fileNoSuchFile) }
+            dir = dir.deletingLastPathComponent()
+        }
+        let data = try Data(contentsOf: dir.appendingPathComponent("protocol/commands.cases.json"))
+        return (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["cases"] as? [[String: Any]] ?? []
     }
 
-    @Test func numericBounds() {
-        #expect(rejected("wait " + String(repeating: "9", count: 500)) != nil)
-        #expect(rejected("scroll 0 0 0 2147483648") != nil)
-        #expect(cmd("move 2.5 3.5") == .move(x: 2, y: 4))
+    static func json(_ v: Any) throws -> String {
+        String(decoding: try JSONSerialization.data(withJSONObject: [v], options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
     }
 
-    @Test func basicVerbs() {
-        #expect(cmd("move 10 20") == .move(x: 10, y: 20))
-        #expect(cmd("click 10 20") == .click(x: 10, y: 20, button: .left, count: 1))
-        #expect(cmd("click 10 20 right x2") == .click(x: 10, y: 20, button: .right, count: 2))
-        #expect(cmd("double 5 6") == .double(x: 5, y: 6))
-        #expect(cmd("drag 1 2 3 4") == .drag(x1: 1, y1: 2, x2: 3, y2: 4))
-        #expect(cmd("scroll 100 200 0 -120") == .scroll(x: 100, y: 200, dx: 0, dy: -120))
-        #expect(cmd(#"type "Jev""#) == .type(text: "Jev"))
-        #expect(cmd("press cmd+shift+t") == .press(keys: ["cmd", "shift", "t"]))
-        #expect(cmd("press Enter") == .press(keys: ["return"]))
-        // Menu routes the planner prompt teaches: Help-menu search, settings.
-        #expect(cmd("press cmd+shift+/") == .press(keys: ["cmd", "shift", "/"]))
-        #expect(cmd("press cmd+,") == .press(keys: ["cmd", ","]))
-        #expect(cmd("hold shift") == .hold(key: "shift"))
-        #expect(cmd("release all") == .release(key: "all"))
-        #expect(cmd("hold mouse right") == .holdMouse(button: .right))
-        #expect(cmd("release mouse") == .releaseMouse)
-        #expect(cmd("wait 250") == .wait(ms: 250))
-        #expect(cmd("inspect 1 2 30 40") == .inspect(x: 1, y: 2, w: 30, h: 40))
-        #expect(cmd(#"say "on it""#) == .say(text: "on it"))
-        #expect(cmd(#"done "searched""#) == .done(text: "searched"))
-        #expect(cmd(#"task add "buy milk""#) == .taskAdd(text: "buy milk"))
-        #expect(cmd("task activate 3") == .taskActivate(id: 3))
-        #expect(cmd("task done 2") == .taskDone(id: 2))
-        #expect(cmd(#"note "remember this""#) == .note(text: "remember this"))
+    @Test func everyLineOfTheSharedListIsReadAsTheListSays() throws {
+        var wrong: [String] = []
+        for c in try Self.cases() {
+            let line = c["line"] as? String ?? ""
+            var got: Any = NSNull()
+            switch CommandParser.parse(line, width: c["w"] as? Int, height: c["h"] as? Int)?.result {
+            case .command(let cmd)?: got = cmd.wire
+            case .rejected(let why)?: got = why
+            case nil: break
+            }
+            let want = c["mac"] ?? c["want"] ?? NSNull()
+            if try Self.json(got) != Self.json(want) { wrong.append("\(line): \(got), the list says \(want)") }
+        }
+        #expect(wrong.isEmpty, "\(wrong)")
     }
 
-    @Test func lenientForms() {
-        #expect(cmd("- click 10, 20") == .click(x: 10, y: 20, button: .left, count: 1))
-        #expect(cmd("1. click 10 20") == .click(x: 10, y: 20, button: .left, count: 1))
-        #expect(cmd("`click 10 20`") == .click(x: 10, y: 20, button: .left, count: 1))
-        #expect(cmd("click(10, 20)") == .click(x: 10, y: 20, button: .left, count: 1))
-        #expect(cmd("type “smart quotes”") == .type(text: "smart quotes"))
-        #expect(cmd("doubleclick 3 4") == .double(x: 3, y: 4))
-        #expect(cmd("rightclick 3 4") == .click(x: 3, y: 4, button: .right, count: 1))
-        #expect(cmd("hotkey cmd+c") == .press(keys: ["cmd", "c"]))
-        #expect(cmd("click 10.6 20.4") == .click(x: 11, y: 20, button: .left, count: 1))
-        #expect(cmd(#"type "a\nb""#) == .type(text: "a\nb"))
-        #expect(cmd("press cmd++") == .press(keys: ["cmd", "+"]))
-    }
-
-    @Test func proseIsIgnored() {
-        #expect(CommandParser.parse("I will click the search field now") == nil)
-        #expect(CommandParser.parse("Type the query into the box") == nil)
-        #expect(CommandParser.parse("Move the mouse to the button") == nil)
-        #expect(CommandParser.parse("# comment") == nil)
-        #expect(CommandParser.parse("   ") == nil)
-        #expect(CommandParser.parse("click1 2") == nil)
-    }
-
-    @Test func rejections() {
-        #expect(rejected("click 2000 10", w: 1280, h: 800) == "point 2000,10 outside screenshot")
-        #expect(rejected("click 10 20 x5") == "click count must be 1-3")
-        #expect(rejected("click 10 20 sideways") == "unknown click option 'sideways'")
-        #expect(rejected("wait 99999") == "wait must be 0-10000 ms")
-        #expect(rejected("press cmd+banana") != nil)
-        #expect(rejected("drag 1 2 3") == "drag needs X1 Y1 X2 Y2")
-        #expect(rejected("inspect 1 2 0 5") == "inspect needs positive W H")
-        #expect(rejected("task activate x") == "task activate needs a numeric ID")
-        #expect(rejected(#"type """#) == "type needs text")
+    @Test func everyVerbOfTheMacHasACaseInTheSharedList() throws {
+        let words = Set(try Self.cases().compactMap { ($0["line"] as? String)?.split(separator: " ").first?.lowercased() })
+        let missing = Set(CommandParser.readers.keys).union(CommandParser.verbAliases.keys).subtracting(words)
+        #expect(missing.isEmpty, "\(missing.sorted())")
     }
 
     @Test func streamingLineParser() {

@@ -37,26 +37,6 @@ def test_frame_guard_checks_window_rects_and_fails_closed():
     assert not g(jpeg(app_only))  # tripped: every later frame is refused too
     assert not FrameGuard([])(jpeg(app_only))  # no window rects: nothing passes
 
-def test_tripped_guard_ends_live_and_refuses_a_new_one():
-    import asyncio
-
-    from freefall.config import Config
-    from freefall.server.session import HEADER, Session
-
-    async def run():
-        s = Session(Config(provider="fake:scripted", decider="local", grounder="", live_provider="fake:fixture"))
-        s.frame_guard = FrameGuard([[250, 150, 130, 130]], size=(400, 300))
-        await s.live_start()
-        assert s.live is not None
-        s.media(HEADER.pack(1, 0.0, 1) + jpeg(whole_screen))
-        await s.guard_refresh
-        ended = s.live is None
-        await s.live_start()
-        return ended, s.live, s.ring.newest(), s.last_error
-
-    ended, live, newest, err = asyncio.run(run())
-    assert ended and live is None and newest is None and "guard tripped" in err
-
 def test_frame_guard_drops_new_sizes_until_it_learns_their_rects():
     g = FrameGuard([[250, 150, 130, 130]], size=(800, 600))
     assert not g(jpeg(app_only)) and g.unknown == (400, 300) and g.held == 1 and not g.tripped
@@ -113,3 +93,21 @@ def test_lit_outside_share_uses_only_pixels_outside_the_box():
     Image.new("RGB", (2, 2), "white").save(b, "JPEG", quality=100)
     # One pixel is inside the (inclusive) box; the other three are all lit.
     assert lit_outside(b.getvalue(), (0, 0, 0, 0)) == pytest.approx(1.0, abs=0.05)
+
+
+def test_tripped_guard_stops_the_running_task_and_keeps_no_frame():
+    import asyncio
+
+    from freefall.config import Config
+    from freefall.server.session import HEADER, Session
+
+    async def run():
+        s = Session(Config(provider="fake:scripted", decider="local"))
+        s.frame_guard = FrameGuard([[250, 150, 130, 130]], size=(400, 300))
+        s.job = asyncio.create_task(asyncio.Event().wait())
+        s.media(HEADER.pack(1, 0.0, 1) + jpeg(whole_screen))
+        await s.guard_refresh
+        s.media(HEADER.pack(1, 0.0, 2) + jpeg(app_only))
+        return s.job.cancelled(), s.ring.newest(), s.last_error
+    cancelled, newest, err = asyncio.run(run())
+    assert cancelled and newest is None and "guard tripped" in err

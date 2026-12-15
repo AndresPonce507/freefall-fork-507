@@ -49,6 +49,8 @@ from freefall.server.session import HEADER
         ("open the Downloads folder", "open", dict(text="Downloads")),
         ("open System Settings", "open", dict(text="System Settings")),
         ("open ~/Projects", "open", dict(text="~/Projects")),
+        ("open Gmail", "open", dict(text="https://mail.google.com")),
+        ("go to whatsapp web", "open", dict(text="https://web.whatsapp.com")),
     ],
 )
 def test_grammar_matches(text, kind, extra):
@@ -56,6 +58,40 @@ def test_grammar_matches(text, kind, extra):
     assert m is not None and m.kind == kind
     for k, v in extra.items():
         assert getattr(m, k) == v
+
+
+def lines_for(text):
+    from freefall.server.listen import Screen, step
+    st = step(text, Screen(128, 96))
+    return st and list(st.lines)
+
+
+def test_spoken_punctuation_is_typed_as_the_mark():
+    said = {"type thanks comma see you tomorrow": "thanks, see you tomorrow", "type is it ready question mark": "is it ready?",
+            "type great exclamation mark": "great!", "type all done period": "all done.", "type Commander": "Commander"}
+    for text, typed in said.items():
+        assert instant.match(text).text == typed, text
+    assert instant.match('type "thanks comma"').text == "thanks comma"  # quoted: his exact words
+    assert instant.match("type the word comma") is None  # a task for the model, which types the word
+    assert instant.match("type hello new line bye") is None  # a typed line break would send; the model presses Return
+
+
+def test_a_web_address_is_opened_by_the_mac_alone_in_the_browser_he_names():
+    site = ['open "https://bloomberg.com"']
+    for text in ("go to bloomberg.com", "open bloomberg.com", "OK go to bloomberg dot com", "bloomberg.com", "visit bloomberg.com please"):
+        assert lines_for(text) == site, text
+    assert lines_for("take me to bloomberg dot co dot uk") == ['open "https://bloomberg.co.uk"']
+    assert lines_for("open bloomberg.com/markets") == ['open "https://bloomberg.com/markets"']
+    assert lines_for("open notes.com") == ['open "https://notes.com"']  # an ending makes it an address, whatever apps exist
+    assert lines_for("go to bloomberg.com on chrome") == ['open "Google Chrome"', *site]
+    assert lines_for("open bloomberg dot com in safari") == ['open "Safari"', *site]
+    for text in ("email bloomberg.com about the deal", "open example dot com and search for shoes", "go to chapter 3"):
+        assert lines_for(text) is None, text  # a bigger task, or no address: Claude's
+    for said, line in (("Open Chrome, please.", 'open "Chrome"'), ("Go to gmail.com.", 'open "https://gmail.com"'),
+                       ("Open google.com.", 'open "https://google.com"'), ("Open settings.", 'open "settings"')):
+        assert lines_for(said) == [line], said  # dictation adds a capital, a comma before please and a full stop
+    assert lines_for("go to the next tab") == ["press control+tab"]
+    assert lines_for("open gmail") == ['open "https://mail.google.com"']
 
 
 @pytest.mark.parametrize(
@@ -77,10 +113,21 @@ def test_grammar_matches(text, kind, extra):
         "   ",
         "type",
         "open",
+        "go to Zillow",
+        "type um hello",  # a filler, a repeated or a spoken key word is not text
+        "type type hello",
+        "type hello press enter",
     ],
 )
 def test_everything_else_goes_to_the_model(text):
     assert instant.match(text) is None
+
+
+def test_site_names_open_their_web_address_as_a_gated_line():
+    assert instant.plan(instant.match("open Gmail"), 640, 400) == ['open "https://mail.google.com"']
+    cmd = parse_line('open "https://mail.google.com"')
+    assert isinstance(cmd, Command) and cmd.verb == "open"
+    assert SafetyGate().needs_risk_check(cmd)
 
 
 def test_again_and_a_little_more_only_within_15_s_of_a_scroll():
@@ -204,9 +251,8 @@ class NoNetwork:
 
 @asynccontextmanager
 async def client(mode="dry-run", **cfg):
-    # A real provider and decider spec with no key set: instant commands must
-    # not need either.
-    config = Config(**{"provider": "openai:gpt-6-luna", "decider": "openai:gpt-6-luna", "stt": "fake:search", **cfg})
+    # A real provider spec that cannot run here: instant commands must not need it.
+    config = Config(**{"provider": "claude-plan", "decider": "local", "stt": "fake:search", **cfg})
     hub = Hub(config)
     with TemporaryDirectory(dir="/tmp") as tmp:
         path = tmp + "/ws"
@@ -290,6 +336,7 @@ def test_instant_runs_through_gate_and_mode(monkeypatch):
 
 def test_again_repeats_the_last_scroll_and_click_uses_the_pointer(monkeypatch):
     NoNetwork(monkeypatch)
+    told = []
 
     async def run():
         async with client("drive") as (ws, s):
@@ -309,6 +356,8 @@ def test_again_repeats_the_last_scroll_and_click_uses_the_pointer(monkeypatch):
             assert "pointer" in (await until(ws, "error", code="instant"))["message"]
             await asyncio.wait_for(s.job, 1)
             await send(ws, "input.text.append", text="click", pointer=dict(x=110, y=60))
+            q = await until(ws, "confirm.request")  # no element list: the offline guard asks first
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == "click 20 20" and c["target"] == dict(x=20, y=20, display=7)
             await ack(ws, c)
@@ -317,28 +366,21 @@ def test_again_repeats_the_last_scroll_and_click_uses_the_pointer(monkeypatch):
             await send(ws, "input.text.append", text="click", pointer=dict(x=10, y=10))
             assert "pointer" in (await until(ws, "error", code="instant"))["message"]
             await asyncio.wait_for(s.job, 1)
-            # A client refusal ends the instant task with its reason.
-            await send(ws, "input.text.append", text="open Nonexistent App")
+            # An app that is gone since the list was read goes to Claude.
+            class Planner:
+                name, timing = "fake:test", None
+
+                async def stream(self, messages, **kw):
+                    told.extend(m.content for m in messages)
+                    yield 'done "ok"\n'
+
+            monkeypatch.setattr("freefall.server.session.get_provider", lambda *a, **k: Planner())
+            await send(ws, "input.text.append", text="open Notes app")
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == 'open "Nonexistent"'
+            assert c["line"] == 'open "Notes"'
             await ack(ws, c, ok=False, error="open_not_found")
-            assert "no app or folder" in (await until(ws, "error", code="instant"))["message"]
-
-    asyncio.run(run())
-
-
-def test_spoken_click_lands_at_the_pointer_from_push_to_talk(monkeypatch):
-    """Voice: synthesized PCM and a fake recognizer, never the microphone."""
-    NoNetwork(monkeypatch)
-
-    async def run():
-        async with client("dry-run", stt="fake:click") as (ws, s):
-            await ws.send(HEADER.pack(2, 0, 1) + bytes(4800))
-            await send(ws, "input.audio.end", pointer=dict(x=132, y=74))
-            c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == "click 64 48" and c["mode"] == "dry-run"
-            await ack(ws, c)
-            await until(ws, "task.updated", title="click", state="done")
+            await until(ws, "computer.label.updated", label="Thinking")  # Claude takes it, told so; he hears no error
+            assert any("no app or folder has that name" in m for m in told)
 
     asyncio.run(run())
 
@@ -372,4 +414,4 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
             await asyncio.wait_for(s.job, 3)
 
     asyncio.run(run())
-    assert built == ["openai:gpt-6-luna", "openai:gpt-6-luna"]
+    assert built == ["claude-plan", "claude-plan"]

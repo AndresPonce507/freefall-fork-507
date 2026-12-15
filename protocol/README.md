@@ -24,7 +24,7 @@ on one side and not here fails the tests.
 | Implementation | Test |
 |---|---|
 | Python brain | `tests/test_protocol_spec.py`: the events the brain receives and emits match the spec, emitted keyword fields are known, every frame of a fake dry-run session validates, the media header and modes match |
-| Swift client | `tests/test_protocol_spec.py` reads `Protocol.swift` (events, fields, JSON types, what may be null); `ProtocolSpecTests.swift` decodes every example into the Swift types |
+| Swift client | `tests/test_protocol_spec.py` reads `Protocol*.swift` (events, fields, JSON types, what may be null); `ProtocolSpecTests.swift` decodes every example into the Swift types |
 | Rust clients | `clients/core/tests/spec.rs`: events, media header, modes, client payload keys, brain examples parse |
 
 `make test-protocol` runs all three.
@@ -42,7 +42,7 @@ on one side and not here fails the tests.
 - Full-screen capture is the default; Private mode binds to one app instance
   (pid plus start time) and fails closed (no window, no frame; a foreign frame
   or a reused pid stops capture for good).
-- Accessibility reads only the bound target. Secure text fields and everything
+- Accessibility reads only the bound target, or in whole-screen mode the front app (`ax.elements` then names it in `app`). Secure text fields and everything
   under them are never read or listed. Another app's name never goes to the
   brain (`client.state.frontmost_app` is the target's name or null).
 - Esc twice stops everything (`computer.input.nack` with scope `escape`).

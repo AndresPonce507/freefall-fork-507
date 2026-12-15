@@ -22,12 +22,6 @@ public struct DisplayGeometry: Equatable, Sendable, Codable {
     public func contains(_ gx: Double, _ gy: Double) -> Bool {
         gx >= x && gx < x + widthPt && gy >= y && gy < y + heightPt
     }
-
-    /// Convert a Quartz global point (top-left origin) to AppKit screen
-    /// coordinates (bottom-left origin of the main display).
-    public static func quartzToAppKit(_ gx: Double, _ gy: Double, mainHeight: Double) -> (Double, Double) {
-        (gx, mainHeight - gy)
-    }
 }
 
 /// Screenshot pixels <-> Quartz global points. Pure math; mirrors `act/mapping.py`.
@@ -64,9 +58,5 @@ public struct Mapping: Equatable, Sendable {
         let lx = gx - display.x, ly = gy - display.y
         guard lx >= 0, lx < display.widthPt, ly >= 0, ly < display.heightPt else { return nil }
         return (Int(lx * Double(shotW) / display.widthPt), Int(ly * Double(shotH) / display.heightPt))
-    }
-
-    public func scaleDelta(_ dx: Double, _ dy: Double) -> (Double, Double) {
-        (dx * display.widthPt / Double(shotW), dy * display.heightPt / Double(shotH))
     }
 }

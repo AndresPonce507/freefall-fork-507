@@ -13,7 +13,6 @@ struct OnboardingView: View {
     @StateObject var mic = MicrophonePermission()
     @State var page: Page = .microphone
     @State var replied = false
-    @State var keyDraft = KeychainDraft()
     var finish: () -> Void = {}
 
     /// `page` and `replied` set the initial values of the matching @State, so the
@@ -91,16 +90,16 @@ struct OnboardingView: View {
     var copy: Copy {
         switch page {
         case .microphone:
-            return Copy(title: "Let Freefall hear you", body: "Freefall hears you while you hold the talk keys, and all the time in Live mode. Your voice goes to the model you pick.",
+            return Copy(title: "Let Freefall hear you", body: "Freefall hears you from one press of \(Freefall.talkShortcut) to the next. This Mac turns your voice into words, and only the words go to Claude.",
                         pane: "Privacy_Microphone", waiting: "Waiting for Microphone")
         case .screen:
-            return Copy(title: "Let Freefall see your screen", body: "While it is running, Freefall streams your whole screen to the model you pick, so it can see what you see and where to click.",
+            return Copy(title: "Let Freefall see your screen", body: "While it is running, Freefall streams your whole screen to Claude through your plan, so it can see what you see and where to click.",
                         pane: "Privacy_ScreenCapture", waiting: "Waiting for Screen Recording")
         case .accessibility:
             return Copy(title: "Let Freefall use your apps", body: "Accessibility lets Freefall press buttons and type for you, and stop the moment you touch the mouse or keyboard.",
                         pane: "Privacy_Accessibility", waiting: "Waiting for Accessibility")
         case .model:
-            return Copy(title: "Pick a model", body: "Any provider works. Your key goes to the login Keychain and is handed only to the brain Freefall starts on this Mac.",
+            return Copy(title: "Use your Claude plan", body: "Freefall thinks with the Claude plan you already have. There is no key to paste.",
                         pane: "", waiting: "")
         case .share:
             return Copy(title: "What Freefall sends", body: "", pane: "", waiting: "")
@@ -108,7 +107,7 @@ struct OnboardingView: View {
             return Copy(title: "Try a dry run", body: "Freefall looks at your screen and plans its steps. Dry run: it draws where it would act and clicks nothing.",
                         pane: "", waiting: "")
         case .sayHi:
-            return Copy(title: "Say hi", body: "Hold \(Freefall.talkShortcut) and say hello. Let go when you are done.", pane: "", waiting: "")
+            return Copy(title: "Say hi", body: "Press \(Freefall.talkShortcut) to talk, press it again to stop.", pane: "", waiting: "")
         }
     }
 
@@ -187,58 +186,19 @@ struct OnboardingView: View {
     // MARK: - Pick a model
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
-    var hasKey: Bool { chosen.keyAccount.map { KeychainStore.has(account: $0) } ?? true }
+    /// The Demo needs nothing; the Claude plan needs Claude Code signed in.
+    var hasModel: Bool { chosen.scripted || state.claudeSignIn.usable }
 
     @ViewBuilder var modelPicker: some View {
-        HStack(spacing: 8) {
-            Picker("", selection: Binding(get: { chosen.name }, set: { name in
-                state.provider = name
-                state.model = BrainLaunch.provider(named: name).defaultModel
-                keyDraft = KeychainDraft()
-            })) {
-                ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
-            }
-            .labelsHidden().frame(width: 130)
-            .accessibilityLabel("Provider")
-            TextField("Model", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder)
-                .accessibilityLabel("Model")
-        }
-        .padding(.bottom, 8)
-        if let account = chosen.keyAccount {
-            HStack(spacing: 8) {
-                if hasKey && !keyDraft.replacing {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landed).font(.system(size: 12))
-                    Text("\(account) saved in Keychain").font(T.callout).foregroundStyle(P.ink2)
-                    Spacer()
-                    Button("Replace") { keyDraft.beginReplacement() }.buttonStyle(LinkButton())
-                } else {
-                    SecureField("Paste your \(chosen.name) key", text: $keyDraft.value).textFieldStyle(.roundedBorder)
-                        .onSubmit(saveKey)
-                    Button("Save", action: saveKey).buttonStyle(SecondaryButton()).disabled(!keyDraft.canSave)
-                }
-            }
-            .padding(.bottom, 6)
-        }
-        if keyDraft.saveFailed {
-            Text("Could not save to Keychain. Try again.").font(T.caption).foregroundStyle(P.cutaway)
-        }
-        Text(chosen.keyHint).font(T.caption).foregroundStyle(P.ink3).padding(.bottom, 10)
-        ChatGPTPlanRow(state: state).padding(.bottom, 12)
+        ForEach(PlanOption.offered, id: \.provider) { PlanRow(state: state, plan: $0).padding(.bottom, 12) }
         HStack(spacing: 10) {
             Button("Continue") { next() }.buttonStyle(PrimaryButton())
-            if !hasKey {
+            if !hasModel {
                 Button("Use the Demo model") {
                     state.provider = "Demo"
                     state.model = "demo"
                 }.buttonStyle(LinkButton())
             }
-        }
-    }
-
-    func saveKey() {
-        guard let account = chosen.keyAccount else { return }
-        if keyDraft.save(using: { KeychainStore.save($0, account: account) }) {
-            state.brainSettingsChanged()
         }
     }
 
@@ -248,9 +208,9 @@ struct OnboardingView: View {
         HStack(spacing: 6) {
             switch state.demo {
             case .idle:
-                Image(systemName: hasKey ? "eye" : "bolt").foregroundStyle(P.ink3).font(.system(size: 12))
-                Text(hasKey ? "Model: \(state.providerSpec)"
-                     : "No key yet? Instant commands like \u{201C}scroll down\u{201D} and \u{201C}next tab\u{201D} need no model.")
+                Image(systemName: hasModel ? "eye" : "bolt").foregroundStyle(P.ink3).font(.system(size: 12))
+                Text(hasModel ? "Model: \(state.providerSpec)"
+                     : "No Claude plan yet? Instant commands like \u{201C}scroll down\u{201D} and \u{201C}next tab\u{201D} need no model.")
                     .font(T.callout).foregroundStyle(P.ink2).lineLimit(2)
             case .running:
                 ProgressView().controlSize(.mini)
@@ -259,7 +219,7 @@ struct OnboardingView: View {
             case .done(let n, let said):
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landed).font(.system(size: 12))
                 if state.demoInstant {
-                    Text("\u{201C}\(AppState.instantDemoText)\u{201D} ran instantly: no model, no key, no network. "
+                    Text("\u{201C}\(AppState.instantDemoText)\u{201D} ran instantly: no model, no network. "
                          + "Dry run, so nothing moved. Try \u{201C}next tab\u{201D} or \u{201C}zoom in\u{201D} any time.")
                         .font(T.callout).foregroundStyle(P.ink2).lineLimit(3)
                 } else {
@@ -277,8 +237,8 @@ struct OnboardingView: View {
             if case .done = state.demo {
                 Button("Continue") { next() }.buttonStyle(PrimaryButton())
                 Button("Run again") { state.demoInstant ? state.runInstantDemo() : state.runDemo() }.buttonStyle(SecondaryButton())
-            } else if !hasKey {
-                // No key yet: the instant command is the first thing that works.
+            } else if !hasModel {
+                // No Claude plan yet: the instant command is the first thing that works.
                 Button("Try \u{201C}\(AppState.instantDemoText)\u{201D}") { state.runInstantDemo() }.buttonStyle(PrimaryButton())
                     .disabled(state.demo == .running)
                 Button("Run a dry run") { state.runDemo() }.buttonStyle(SecondaryButton())
@@ -308,9 +268,7 @@ struct OnboardingView: View {
     // MARK: - Art
 
     struct Chip { let name: String; let x: CGFloat; let y: CGFloat }
-    static let chips = [Chip(name: "OpenRouter", x: -150, y: -24), Chip(name: "OpenAI", x: -55, y: 14),
-                        Chip(name: "Anthropic", x: 55, y: -24), Chip(name: "Gemini", x: 150, y: 14),
-                        Chip(name: "Local", x: 0, y: -56)]
+    static let chips = [Chip(name: ClaudePlan.providerName, x: -60, y: -24), Chip(name: "Demo", x: 70, y: 14)]
 
     func providerChip(_ name: String, x: CGFloat, y: CGFloat) -> some View {
         let on = name == chosen.name

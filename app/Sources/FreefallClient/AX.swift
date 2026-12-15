@@ -1,12 +1,24 @@
 import AppKit
 import ApplicationServices
+import FreefallCore
 
 /// Thin, fail-soft wrapper over the Accessibility API. Every call returns nil
 /// or false instead of throwing, so the executor can fall back to events.
 public struct AXNode: CustomStringConvertible {
+    /// How long one AX call may wait on a hung app. Every element made here gets it, because the system default is 6 s.
+    public static let messagingTimeout: Float = 0.1
+    /// Actions such as a press can block until the app handles them; cut short they would be redone as a click.
+    static let actionTimeout: Float = 1
     public let element: AXUIElement
 
-    public init(_ element: AXUIElement) { self.element = element }
+    public init(_ element: AXUIElement) {
+        self.init(element, setTimeout: { AXUIElementSetMessagingTimeout($0, $1) })
+    }
+
+    init(_ element: AXUIElement, setTimeout: (AXUIElement, Float) -> Void) {
+        self.element = element
+        setTimeout(element, Self.messagingTimeout)
+    }
 
     public static func application(pid: pid_t) -> AXNode { AXNode(AXUIElementCreateApplication(pid)) }
     public static var systemWide: AXNode { AXNode(AXUIElementCreateSystemWide()) }
@@ -63,15 +75,19 @@ public struct AXNode: CustomStringConvertible {
     }
 
     /// Every window we can reach. `AXWindows` can come back empty (for example
-    /// while the app's windows sit on another Space), so also try the main and
-    /// focused window, the focused element's window, and window children.
-    public var allWindows: [AXNode] {
+    /// while the app's windows sit on another Space, or a browser's page tree is asleep), so also try the main and
+    /// focused window, the focused element's window, and window children; `AXRoots` keeps only real ones.
+    public var allWindows: [AXNode] { windowsReached().kept }
+
+    /// `kept` are the roots a walk starts from; `found` is how many windows there were before `AXRoots` dropped the application itself.
+    func windowsReached() -> (kept: [AXNode], found: Int) {
+        let focus = focused
         var out = windows
-        let extra = [node(kAXMainWindowAttribute), node(kAXFocusedWindowAttribute), focused?.node(kAXWindowAttribute),
-                     focused.flatMap { $0.role == "AXWindow" ? $0 : nil }]
+        let extra = [node(kAXMainWindowAttribute), node(kAXFocusedWindowAttribute), focus?.node(kAXWindowAttribute),
+                     focus.flatMap { $0.role == "AXWindow" ? $0 : nil }]
         for case let w? in extra where !out.contains(where: { CFEqual($0.element, w.element) }) { out.append(w) }
         for c in children where c.role == "AXWindow" && !out.contains(where: { CFEqual($0.element, c.element) }) { out.append(c) }
-        return out
+        return (AXRoots.pick(out, focused: focus, role: { $0.role }, parent: { $0.parent }), out.count)
     }
 
     /// Frame in Quartz global points (top-left origin).
@@ -96,14 +112,16 @@ public struct AXNode: CustomStringConvertible {
         return AXUIElementIsAttributeSettable(element, name as CFString, &settable) == .success && settable.boolValue
     }
 
-    @discardableResult
-    public func perform(_ action: String) -> Bool {
-        AXUIElementPerformAction(element, action as CFString) == .success
+    public func perform(_ action: String) -> AXError {
+        AXUIElementSetMessagingTimeout(element, Self.actionTimeout)
+        return AXUIElementPerformAction(element, action as CFString)
     }
 
+    /// A write is queued in the app even when its reply is late, so the wait matches an action's.
     @discardableResult
     public func set(_ name: String, _ value: CFTypeRef) -> Bool {
-        AXUIElementSetAttributeValue(element, name as CFString, value) == .success
+        AXUIElementSetMessagingTimeout(element, Self.actionTimeout)
+        return AXUIElementSetAttributeValue(element, name as CFString, value) == .success
     }
 
     /// Hit test. On an application element the app itself answers, so this
@@ -131,18 +149,9 @@ public struct AXNode: CustomStringConvertible {
         // when their window is not on the current Space.
         let containers: Set<String> = ["AXApplication", "AXWindow", "AXGroup", "AXScrollArea", "AXSplitGroup", "AXLayoutArea"]
         if let h = hit, !containers.contains(h.role) { return h }
-        var best: (AXNode, CGFloat)?
         let roots = hit.map { $0.role == "AXApplication" ? allWindows : [$0] } ?? allWindows
-        var stack = roots.filter { $0.frame?.contains(p) ?? false }
-        var seen = 0
-        while let n = stack.popLast(), seen < 3000 {
-            seen += 1
-            guard let f = n.frame, f.contains(p) else { continue }
-            let area = f.width * f.height
-            if best == nil || area <= best!.1 { best = (n, area) }
-            stack.append(contentsOf: n.children)
-        }
-        return best?.0
+        return HitWalk.smallest(roots: roots, at: p, now: { ProcessInfo.processInfo.systemUptime },
+                                frame: { $0.frame }, children: { $0.children })
     }
 
     /// Depth-first search, bounded so a huge tree cannot stall the executor.
@@ -195,7 +204,7 @@ public enum AXPermission {
     }
 }
 
-/// Finding running apps by name or bundle id.
+/// Finding running apps by name or bundle id; else by the same everyday-name rule as `open` (OpenTarget.pick).
 public enum Apps {
     public static func find(_ nameOrBundle: String) -> NSRunningApplication? {
         let q = nameOrBundle.lowercased()
@@ -203,23 +212,92 @@ public enum Apps {
         return apps.first { $0.bundleIdentifier?.lowercased() == q }
             ?? apps.first { $0.localizedName?.lowercased() == q }
             ?? apps.first { $0.executableURL?.lastPathComponent.lowercased() == q }
+            ?? OpenTarget.pick(q, among: apps.compactMap(\.localizedName)).flatMap { n in apps.first { $0.localizedName == n } }
     }
 
     public static var frontmost: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
 
-    /// The app that owns the on-screen window under a global point.
-    public static func pidAt(_ p: CGPoint, excluding: Set<pid_t> = []) -> pid_t? {
-        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-            return nil
-        }
-        for w in info {
-            guard let layer = w[kCGWindowLayer as String] as? Int, layer == 0,
-                let pid = w[kCGWindowOwnerPID as String] as? pid_t, !excluding.contains(pid),
+    /// True for the mouse pointer's own window and anything drawn at or above its level: always over everything, never a window that
+    /// covers a point. Every place that asks what is on top leaves these rows out (the menu bar, the Dock, banners and menus are lower).
+    public static func isPointerLevel(_ w: [String: Any]) -> Bool {
+        ((w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0) >= Int(CGWindowLevelForKey(.cursorWindow))
+    }
+
+    /// The window on top at a point, from CGWindowListCopyWindowInfo rows (front to back, every layer).
+    /// A window of another layer than 0 is hit only when its owner also owns a normal window
+    /// (or it is an open menu) and it sits below the Dock; anything else on top, like the Dock or the menu bar, blocks the point.
+    /// Freefall's own windows (`excluding`) and fully transparent ones are looked through.
+    public static func ownerAt(_ p: CGPoint, in info: [[String: Any]], excluding: Set<pid_t> = []) -> PointOwner {
+        let covering = info.filter { w in
+            guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, !excluding.contains(pid),
                 let b = w[kCGWindowBounds as String] as? [String: CGFloat]
-            else { continue }
-            let r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
-            if r.contains(p) { return pid }
+            else { return false }
+            if let a = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, a <= 0 { return false }
+            if isPointerLevel(w) { return false }
+            return CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0).contains(p)
         }
-        return nil
+        func pid(_ w: [String: Any]) -> pid_t? { w[kCGWindowOwnerPID as String] as? pid_t }
+        func layer(_ w: [String: Any]) -> Int { w[kCGWindowLayer as String] as? Int ?? 0 }
+        guard let top = covering.first, let topPID = pid(top) else { return .none }
+        let menu = Int(CGWindowLevelForKey(.popUpMenuWindow))
+        let dock = Int(CGWindowLevelForKey(.dockWindow))
+        let hasNormalWindow = info.contains { layer($0) == 0 && pid($0) == topPID }  // anywhere: a panel beside its window is its own
+        if layer(top) == 0 || layer(top) == menu || (layer(top) < dock && hasNormalWindow) { return .app(topPID) }
+        return .blocked(top[kCGWindowOwnerName as String] as? String)
+    }
+
+    /// The app that owns the on-screen window under a global point; nil when there is none or a system layer covers it.
+    public static func pidAt(_ p: CGPoint, excluding: Set<pid_t> = []) -> pid_t? {
+        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+            case .app(let pid) = ownerAt(p, in: info, excluding: excluding)
+        else { return nil }
+        return pid
+    }
+}
+
+/// Who gets a click at a point. `blocked` carries the covering window's owner name, for the local log only.
+public enum PointOwner: Equatable {
+    case app(pid_t)
+    case blocked(String?)
+    case none
+}
+
+/// Where a walk of an app starts.
+enum AXRoots {
+    /// Never the application itself (a browser can answer its focused window with it, and a walk from it meets only the menu bar).
+    /// With no real window left, the window, else the web area, the focused element sits in.
+    static func pick<N>(_ listed: [N], focused: N?, role: (N) -> String, parent: (N) -> N?) -> [N] {
+        let real = listed.filter { role($0) != "AXApplication" }
+        guard real.isEmpty, var up = focused else { return real }
+        var webArea: N?
+        for _ in 0..<40 {
+            if role(up) == "AXWindow" { return [up] }
+            if webArea == nil, role(up) == "AXWebArea" { webArea = up }
+            guard let next = parent(up) else { break }
+            up = next
+        }
+        return webArea.map { [$0] } ?? []
+    }
+}
+
+/// The bounded walk behind `elementOrDeepest`. Generic, so tests walk a fake tree with an injected clock.
+enum HitWalk {
+    static let budget: TimeInterval = 0.05
+    static let maxNodes = 3000
+
+    static func smallest<N>(roots: [N], at p: CGPoint, now: () -> TimeInterval,
+                            frame: (N) -> CGRect?, children: (N) -> [N]) -> N? {
+        let end = now() + budget
+        var best: (node: N, area: CGFloat)?
+        var stack = roots
+        var seen = 0
+        while seen < maxNodes, now() < end, let n = stack.popLast() {
+            seen += 1
+            guard let f = frame(n), f.contains(p) else { continue }
+            let area = f.width * f.height
+            if best.map({ area <= $0.area }) ?? true { best = (n, area) }
+            stack.append(contentsOf: children(n))
+        }
+        return best?.node
     }
 }

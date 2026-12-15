@@ -76,6 +76,16 @@ import Testing
         #expect(!ElementOrdering.sameTable(all, few))
     }
 
+    @Test func aClickOnAHalfScrolledRowGoesToTheMiddleOfWhatHeSees() throws {
+        let listed = snap("AXRow", name: "edge", f: [0, 40, 300, 30])
+        var seen = listed
+        seen.visible = [0, 50, 300, 20]
+        var reread = listed  // a fresh AX read knows no scroll area
+        reread.frame[1] = 40.5
+        let p = try #require(ElementCheck.aim(seen, reread))
+        #expect(p.x == 150 && p.y == 60.5)
+    }
+
     @Test func storeKeepsTheLastTables() {
         var s = ElementTableStore<Int>(capacity: 2)
         let (t, _) = ElementOrdering.numbered([entry("AXButton", 0, 0, actionable: true, ref: 9)])

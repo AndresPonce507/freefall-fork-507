@@ -17,9 +17,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-from websockets.asyncio.server import serve as listen
+from websockets.asyncio.server import serve as ws_serve
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
+from . import outside
 from .dispatch import DryRunOnly
 from .session import Session
 
@@ -103,7 +104,7 @@ class Hub:
             elif len(self.sessions) > 1:
                 raise ValueError("connect only one app for MCP control")
             else:
-                result = {"value": await next(iter(self.sessions)).call(**req)}
+                result = {"value": await outside.call(next(iter(self.sessions)), req, reader)}
         except ValueError as exc:
             result = {"error": str(exc)}
         except Exception:
@@ -180,7 +181,7 @@ def ws_logger() -> logging.Logger:
 async def serve(host, port, cfg):
     hub = Hub(cfg)
     path = socket_path(port)
-    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
+    async with ws_serve(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:

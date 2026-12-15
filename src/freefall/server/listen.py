@@ -1,0 +1,353 @@
+"""What he says, and what happens (design note r2/wiring.md): the small pieces. `ears.py` holds the utterances.
+
+Words arrive as they are spoken. Before they are settled only harmless steps may run: a scroll, a
+focus, a press of a tab, `open` of an ordinary app. Never typing, Return or a button. Everything
+else waits for the final text.
+"""
+from __future__ import annotations
+
+import contextlib
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from math import copysign
+
+from .. import instant, reflex
+from ..brain.prompt import system_prompt
+from ..commands import Command, element_name, parse_line, quote
+from ..config import split_spec
+from ..elements import ElementTable
+from ..providers import get_provider
+from ..providers.base import ProviderError
+from ..safety.offline import offline_verdict
+from ..types import Frame
+from .dispatch import scripted
+from .early import FirstAnswer, PinnedTable, Started, words
+from .resume import kind
+
+QUICK_S = 0.25  # a tab, a zoom or a first scroll step: a partial this long unchanged counts as said
+SETTLE_S = 0.55  # anything else: the real ear sends a word about every 0.25 s, one gap in ten over 0.48 s
+JOIN_S = 3.0  # words after a pause this short belong to the request before
+PUMP_S = 0.05  # how often two early answers are compared
+PUMP_END_S = 10.0  # a pump with no new word for this long ends
+BUTTON_WAIT_S = 2.0  # a later clause waits this long for its button to appear
+MAX_MENU = 400
+QUIET = frozenset({"scroll", "el_focus", "el_press", "open", "press"})
+QUIET_KEYS = frozenset({("control", "tab"), ("control", "shift", "tab"), ("cmd", "="), ("cmd", "-")})
+STOP = frozenset({"stop", "cancel", "wait", "never mind", "nevermind", "no", "para", "cancela", "espera"})
+NO_WORDS = frozenset({"no", "cancel", "wait", "don t", "cancela", "espera"})  # alone, while a question waits: they answer it No
+FIX_S = 6.0  # a correction after a task ended this recently still goes on with it
+STOP_LEAD = frozenset({"okay", "ok", "please", "um", "uh", "hey", "oh", "freefall", "eh", "este", "pues", "bueno", "o", "sea"})
+STOP_TAIL = frozenset({"that", "it", "now", "please", "right", "everything", "this", "ya", "por", "favor"})
+DONT = frozenset({"no", "nope", "nah", "stop", "cancel", "wait", "hold", "hang", "don", "not", "never", "abort", "espera", "para", "pare", "cancela", "cancelar", "alto", "basta", "detente", "nunca", "jamás", "ni", "ninguna", "nel", "espérate", "cancélalo", "negative", "forget", "scratch", "undo", "oops", "whoa", "wrong", "leave", "esperate", "didn", "shouldn", "wouldn", "won"})
+PRESSY = re.compile(rf"(?:{reflex.PRESS_VERBS}|{reflex.NAV_VERBS})\s", re.IGNORECASE)
+LIVE = object()  # `ears._screen()`: the element list as it is now
+CLIENT_WORDS = {
+    "open_not_found": "no app or folder by that name",
+    "off_target_app": "this session only acts in its target app",
+    "stale_target": "the screen changed; try again",
+    "mode_unavailable": "that mode is not available",
+    "guide_mode": 'Guide mode never acts, and "show me" only points: leave Guide mode or drop "show me" to run it',
+}
+TOOK_TOO_LONG = "it took longer than allowed, so I stopped"
+ENDED = {
+    "timeout": TOOK_TOO_LONG,
+    "max_turns": "I used every step I had and it was still not finished",
+    "unverified": "I did the steps but cannot tell that it worked",
+}
+
+
+# ------------------------------------------------------------------ what is harmless
+@dataclass(frozen=True)
+class Screen:
+    width: int
+    height: int
+    table: ElementTable | None = None
+    menu: Sequence[dict] = ()
+    app: str | None = None
+    pointer: tuple[int, int] | None = None
+    last_scroll: tuple | None = None
+    now: float | None = None
+
+
+def harmless(line: str, screen: Screen) -> bool:
+    """True when the guard on the Mac allows the line and it is a scroll, a focus, a tab, or `open` of an ordinary app."""
+    if "\n" in line or "\r" in line or (line.startswith("open ") and "://" in line):  # an address may still be growing
+        return False
+    cmd = parse_line(line, width=screen.width, height=screen.height, elements=screen.table)
+    if not isinstance(cmd, Command) or cmd.verb not in QUIET:
+        return False
+    if cmd.verb == "el_press" and cmd.args["element"].get("role") != "AXTab":
+        return False
+    if cmd.verb == "press" and tuple(cmd.args["keys"]) not in QUIET_KEYS:
+        return False
+    return offline_verdict(cmd, app=screen.app, table=screen.table, after=None, menu=screen.menu).action == "allow"
+
+
+@dataclass(frozen=True)
+class Step:
+    lines: tuple[str, ...]
+    early: bool  # every line is harmless, and a reflex is marked early
+    why: str = ""  # an instant command that cannot run here, in plain words
+    kind: str = ""  # "scroll", "quick" (a tab or a zoom): these may start after QUICK_S
+    dy: int = 0  # a scroll: the whole way
+    first: tuple[str, ...] = ()  # a scroll longer than one notch: the one notch that goes at once
+
+
+def stop_words(text: str) -> str:
+    """"okay stop that" -> "stop", "stop stop" -> "stop": what a stop word is judged on."""
+    said = words(text)
+    found = [w for w, before in zip(said, (None, *said)) if w != before]
+    while found and found[0] in STOP_LEAD:
+        found.pop(0)
+    while found and found[-1] in STOP_TAIL:
+        found.pop()
+    return " ".join(found)
+
+
+def says_dont(text: str) -> bool:
+    """"no, stop", "wait wait", "hold on", "actually no", "no lo mandes": a don't word among his first words."""
+    return not DONT.isdisjoint(stop_words(text).split()[:6])
+
+
+_YES = re.compile(r"(?:yes|yeah|yep|yup|sure|s[ií]|dale|claro|vale|adelante|hazlo|confirm|approve|accept|proceed|go ahead|do it|send it|go for it|go on|carry on)\b", re.IGNORECASE)
+NO_LEAD = re.compile(r"^\W*(?:(?:no|nope|nah)\b\W*)+", re.IGNORECASE)
+_ONE = "one|ones|tab|window|result|link|file|email|message"
+_TAIL = r"(?: \w+)?"
+_FIX = re.compile(
+    rf"(?:(?:no|nope|nah) )*(?:not (?:that|this|the|those|these) (?:{_ONE}){_TAIL}"
+    rf"|(?:(?:the|that|this) )?(?:first|second|third|fourth|fifth|last|next|previous|top|bottom|left|right|other|another|different) (?:{_ONE}){_TAIL}"
+    r"|i (?:meant|mean|said)(?: \w+){1,5}"
+    rf"|(?:el|la|los|las) (?:otro|otra|otros|otras|primer[oa]|segund[oa]|tercer[oa]|[uú]ltim[oa]|siguiente|anterior){_TAIL}"
+    r"|(?:quise|quer[ií]a) decir(?: \w+){1,5})"
+)
+
+
+def corrects(text: str) -> bool:
+    """"no, the other one", "not that one", "I meant Chrome": he fixes what Claude is doing and does not start something new."""
+    said = words(text)
+    return not {"stop", "para"} & set(said) and _FIX.fullmatch(" ".join(said)) is not None
+
+
+def is_request(text: str) -> bool:
+    """A command of its own: not a yes, a filler or a half sentence."""
+    body = instant.without_fillers(text.strip()).strip(" .,!?¡¿")
+    if not body or _YES.match(body) or kind(body) or _CUT_SHORT.search(body) or corrects(body):
+        return False
+    return len(words(body)) >= 3 or bool(instant.match(body) or PRESSY.match(body))
+
+
+def small_scroll(intent: instant.Intent, screen: Screen) -> tuple[str, ...]:
+    """One notch of a longer scroll: it starts at once, and the rest follows once the words are settled."""
+    if abs(intent.dy) <= instant.NOTCH_PX:
+        return ()
+    one = replace(intent, dy=int(copysign(instant.NOTCH_PX, intent.dy)))
+    return tuple(instant.plan(one, screen.width, screen.height, screen.pointer))
+
+
+def step(clause: str, screen: Screen) -> Step | None:
+    """What the Mac can do for these words alone: an instant command, a button it can find, or nothing."""
+    found = reflex.find(
+        clause, table=screen.table, menu=screen.menu, size=(screen.width, screen.height),
+        pointer=screen.pointer, last_scroll=screen.last_scroll, now=screen.now, app=screen.app,
+    )
+    if found is None:
+        return None
+    quiet = found.early and all(harmless(line, screen) for line in found.lines)
+    intent = instant.match(clause, last_scroll=screen.last_scroll, now=screen.now) if found.kind == "instant" else None
+    if intent is not None and intent.kind == "scroll" and not intent.dx and found.lines:
+        return Step(found.lines, quiet, kind="scroll", dy=intent.dy, first=small_scroll(intent, screen))
+    quick = intent is not None and intent.kind == "press" and tuple(intent.keys) in QUIET_KEYS
+    return Step(found.lines, quiet, found.why, kind="quick" if quick else "")
+
+
+# ------------------------------------------------------------------ what the client sends
+def app_name(value) -> str | None:
+    return value.strip()[:100] if isinstance(value, str) and value.isprintable() and value.strip() else None
+
+
+def menu_items(data: dict) -> tuple[str | None, list[dict]]:
+    """An `ax.menu` payload: the app and its well-formed items."""
+    items = data.get("items")
+    if not isinstance(items, list) or len(items) > MAX_MENU:
+        raise ValueError("invalid menu")
+    ok = [i for i in items if isinstance(i, dict) and isinstance(i.get("enabled"), bool)
+          and isinstance(i.get("keys", ""), str) and isinstance(i.get("path"), list) and i["path"]
+          and all(isinstance(p, str) for p in i["path"])]
+    return app_name(data.get("app")), ok
+
+
+# ------------------------------------------------------------------ why it did not finish
+@dataclass(frozen=True)
+class Problem:
+    code: str
+    words: str
+
+
+def plain(text: str) -> str:
+    """"ProviderError: Claude is not signed in." -> "Claude is not signed in."."""
+    return re.sub(r"^\w*(?:Error|Exception): ", "", text).strip()
+
+
+def unfinished(title: str, why: str) -> str:
+    return f"“{title[:80]}” did not finish: {why}"[:300]
+
+
+def explain(exc: Exception, title: str = "") -> Problem:
+    if isinstance(exc, TimeoutError):
+        return Problem("timeout", unfinished(title, TOOK_TOO_LONG))
+    if isinstance(exc, instant.InstantError):
+        return Problem("instant", str(exc))
+    if isinstance(exc, ProviderError):
+        return Problem("task", plain(str(exc))[:300])
+    return Problem("task", f"Freefall hit a problem it did not expect ({type(exc).__name__}). Try again.")
+
+
+def step_failure(b) -> str | None:
+    """Why the first step that did not run did not, in plain words; None when none failed."""
+    bad = next((m for m in getattr(b, "timings", ()) if m.extra.get("error") or m.extra.get("verdict") == "deny"), None)
+    if bad is None:
+        return None
+    if error := bad.extra.get("error"):
+        return CLIENT_WORDS.get(error.split(":")[0], error)
+    if b.cfg.guide:
+        return CLIENT_WORDS["guide_mode"]
+    return "you did not say yes" if any("not confirmed" in c for c in b.confirmed) else "blocked by the safety gate"
+
+
+def not_done(result, failed: str | None, title: str) -> Problem:
+    why = failed or (plain(result.error or "") if result.status == "error" else ENDED.get(result.status))
+    return Problem(result.status, unfinished(title, why or result.summary or "it was stopped"))
+
+
+def ran_by(b) -> list[str]:
+    """The lines a brain ran: sent, and not refused."""
+    return [m.command for m in b.timings if not m.extra.get("error") and m.extra.get("verdict") != "deny"]
+
+
+@dataclass
+class Request:
+    """The newest request Claude was given: what a pause in his sentence may join (JOIN_S)."""
+
+    text: str
+    ran: tuple[str, ...]  # lines that had already run when it began
+    brain: object
+    started: float
+    ended: float | None = None
+    status: str = ""  # how it ended: "done", "asked", ...
+
+    def lines(self) -> tuple[str, ...]:
+        return (*self.ran, *ran_by(self.brain))
+
+
+_SHOW = re.compile(r"(?:(?:just|well|like|then|and|eh|este|pues|go ahead and|i (?:want|need) you to)[,\s]+)*show me\b", re.IGNORECASE)
+
+
+def show_only(text: str) -> bool:
+    """His words begin with "show me" (fillers and lead-ins aside): the request points and draws, it never acts."""
+    return _SHOW.match(instant.without_fillers(text.strip())) is not None
+
+
+_CUT_SHORT = re.compile(r"\b(?:to|the|a|an|my|of|how|me|where|and|in|on|at|for|with)$", re.IGNORECASE)
+_CONTINUES = re.compile(r"(?:to|in|on|at|for|with|of|and|all)\b", re.IGNORECASE)
+
+
+def show_joins(earlier: str, asked: bool, now: str) -> bool:
+    """May `now` join the request that said `earlier`? "Show me" and acting words never mix: only his answer to a
+    question a "show me" asked, a "show me" cut short, or its correction goes on (the rest acts)."""
+    shown = show_only(earlier)
+    if show_only(now) == shown:
+        return True
+    return shown and (asked or _CUT_SHORT.search(earlier.strip(" .,!?")) is not None or _CONTINUES.match(now.strip()) is not None)
+
+
+_SHOW_AT = re.compile(r"show me(?: where)?\s+(?!(?:how|to)\b)(.+?)(?:\s+is)?[\s.!?]*$", re.IGNORECASE)
+
+
+def point_line(text: str, screen: Screen) -> str | None:
+    """"show me where the send button is" -> `point #6 "Send"` when reflex finds exactly one such control; else None."""
+    said = _SHOW_AT.match(instant.without_fillers(text.strip()))
+    found = said and screen.table and reflex.find(f"click {said[1]}", table=screen.table)
+    if not found or found.kind != "element":
+        return None
+    n = int(re.search(r"#(\d+)", found.lines[0])[1])
+    return f"point #{n} {quote(element_name(screen.table.elements[n]))}"
+
+
+def remember(s, text: str, ran: Sequence[str], b) -> None:
+    """A run that worked goes in the recipes when every step can be repeated (D4) and nothing ran early."""
+    steps = getattr(b, "steps", None)
+    if steps and not ran and not b.cfg.guide and s.front and s.mode != "dry-run" and not scripted(s.cfg.provider):
+        s.recipes.learn(text, s.front, steps)
+
+
+# ------------------------------------------------------------------ taking over an early answer
+class Stream:
+    """A provider's text as a turn `EarlyStart` can read and cancel."""
+
+    def __init__(self, text):
+        self._text = text
+
+    def __aiter__(self):
+        return self._text
+
+    async def cancel(self) -> None:
+        with contextlib.suppress(RuntimeError):  # still being read: the reader's own cancel ends it
+            await self._text.aclose()
+
+
+class PinnedFrame:
+    """The ring, except that the first turn sees the frame the early answer was written on."""
+
+    def __init__(self, frame: Frame, real):
+        self._frame, self._real = frame, real
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def latest(self, n: int = 1) -> list[Frame]:
+        frame, self._frame = self._frame, None
+        return [frame] if frame is not None else self._real.latest(n)
+
+
+def take_over(brain, first: Started) -> None:
+    """`brain` answers its first turn with `first`, as written, for the list and frame it was written on."""
+    brain.provider = FirstAnswer(first, brain.provider)
+    if brain.elements is not None:
+        brain.elements = PinnedTable(first.table, brain.elements)
+    brain.ring = PinnedFrame(first.frame, brain.ring)
+
+
+NOT_FOUND = "no app or folder has that name."
+
+
+def told(ran: Sequence[str]) -> str:
+    done = [r for r in ran if not r.endswith(NOT_FOUND)]
+    miss = [r for r in ran if r.endswith(NOT_FOUND)]
+    return " ".join(["Already done while he was still talking, do not repeat it: " + "; ".join(done)] * bool(done) + miss)
+
+
+def unrun(title: str, why: str | None, lines: Sequence[str]) -> Problem | None:
+    """Why lines did not run. An `open` that found no app or folder is no failure to tell him: Claude gets the request, told so."""
+    if why == CLIENT_WORDS["open_not_found"]:
+        return Problem("missing", f"The Mac tried {lines[0]} and {NOT_FOUND}")
+    return Problem("instant", f"“{title[:80]}” did not run: {why}"[:300]) if why else None
+
+
+async def instant_job(s, t, intent, decider) -> None:
+    """An instant command as a task of its own; a missing app or folder goes on to Claude."""
+    if not await s._job(t, s.run_instant(t, intent, decider)) and s.problem and s.problem.code == "missing":
+        s.job = None  # this task is over: Claude's takes its place
+        await s.start(t.title, ran=(s.problem.words,))
+
+
+def warm(cfg) -> None:
+    """On the Claude plan, start standby processes for both first-turn prompts: when the app connects, and each time he turns Freefall on."""
+    if split_spec(cfg.provider)[0] == "fake":
+        return
+    with contextlib.suppress(ProviderError):  # no Claude CLI: the first request says so
+        start = getattr(get_provider(cfg.provider, cfg), "warm", None)
+        if start:
+            for named in (True, False):
+                start(system_prompt(elements=True, named=named))
+            start(system_prompt(elements=True, guide=True))  # a "show me" always asks with the pointing prompt

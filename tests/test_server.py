@@ -4,6 +4,7 @@ import asyncio
 import json
 import sys
 from contextlib import asynccontextmanager
+from importlib.util import find_spec
 from io import BytesIO
 
 import pytest
@@ -77,36 +78,28 @@ async def ack(ws, c, ok=True):
     )
 
 
-def test_streaming_and_audio(monkeypatch):
-    ready = asyncio.Event()
+REFUSED = [
+    ("live.start", dict(provider="openai-realtime:gpt-realtime"), "live_removed", "Live mode is gone"),
+    ("live.stop", {}, "live_removed", "Live mode is gone"),
+    ("input.audio.end", {}, "audio_removed", "can't hear you"),
+]
 
-    class Planner(FakeProvider):
-        async def stream(self, *a, **kw):
-            yield "click 4"
-            yield " 6\n"
-            await ready.wait()
-            yield 'done "ok"'
 
-    monkeypatch.setattr(
-        "freefall.server.session.get_provider", lambda *_: Planner()
-    )
-
+@pytest.mark.parametrize("kind,data,code,text", REFUSED)
+def test_removed_events_are_refused_plainly(kind, data, code, text):
     async def run():
         async with client() as (ws, s):
             await ws.send(HEADER.pack(2, 0, 1) + bytes(160))
-            await send(ws, "input.audio.end")
-            await until(ws, "task.updated", title="search")
-            await until(ws, "computer.safety.started")
-            await until(ws, "computer.safety.finished", outcome="allow")
-            c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["seq"] == 17 and c["target"] == dict(x=4, y=6, display=7)
-            await ack(ws, c)
-            assert (await until(ws, "clock.report"))["disp"] >= 0
-            ready.set()
-            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
-            await until(ws, "task.updated", state="done")
-
+            await send(ws, kind, **data)
+            assert text in (await until(ws, "error", code=code))["message"]
+            assert not s.tasks.list()
+            await send(ws, "input.text.append", text="test")
+            await until(ws, "computer.commands")
     asyncio.run(run())
+
+
+def test_session_runs_on_fake():
+    assert not (find_spec("freefall.live") or find_spec("freefall.audio"))
 
 
 def test_nack_stops_pending_and_requires_fresh_frame():
@@ -114,7 +107,7 @@ def test_nack_stops_pending_and_requires_fresh_frame():
         async with client() as (ws, s):
             await send(ws, "input.text.append", text="test")
             await until(ws, "computer.commands")
-            await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[])
+            await send(ws, "computer.input.nack", scope="escape", cmd_ids=[])
             await until(ws, "computer.label.updated", label="Paused")
             await until(ws, "task.updated", state="stopped")
             assert not s.pending and s.job.done()
@@ -262,10 +255,34 @@ def test_region_freshness():
     old = s.ring.newest()
     cmd = parse_line("click 5 5")
     s.media(frame(18))
-    assert not stale(cmd, old, s.ring.newest(), old.t + 2)
+    assert not stale(cmd, old, s.ring.newest())
     s.media(frame(19, "red"))
-    assert not stale(cmd, old, s.ring.newest(), old.t + 1)
-    assert stale(cmd, old, s.ring.newest(), old.t + 2)
+    assert stale(cmd, old, s.ring.newest())
+    s.tasks.close()
+
+
+def test_only_a_changed_box_touching_the_click_makes_it_stale():
+    s = Session(Config())
+    s.media(frame())
+    old = s.ring.newest()
+    cmd = parse_line("click 5 5")
+    s.media(frame(18, "red"))
+    mid = s.ring.newest()
+    mid.meta["changed_rects"] = [[100, 80, 20, 10]]
+    assert not stale(cmd, old, mid)  # the change is far from the click
+    mid.meta["changed_rects"] = [[100, 80, 20, 10], [0, 0, 20, 20]]
+    assert stale(cmd, old, mid)
+    s.media(frame(19, "red"))
+    new = s.ring.newest()
+    new.meta["changed_rect"] = []
+    assert stale(cmd, old, new, [mid, new])  # an earlier frame's box reached the click
+    mid.meta["changed_rects"] = [[100, 80, 20, 10]]
+    assert not stale(cmd, old, new, [mid, new])
+    mid.meta.update(changed_rects=[], changed_rect=[0, 0, 20, 20])
+    assert stale(cmd, old, mid)  # empty boxes beside a changed_rect: not "unchanged"
+    del mid.meta["changed_rects"]
+    mid.meta["changed_rect"] = 0
+    assert stale(cmd, old, mid)  # a falsy non-list changed_rect: not "unchanged"
     s.tasks.close()
 
 
@@ -285,7 +302,7 @@ def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
                 ready.set_result(listener.sockets[0].getsockname()[1])
                 yield listener
 
-        monkeypatch.setattr(server, "listen", capture_port)
+        monkeypatch.setattr(server, "ws_serve", capture_port)
         monkeypatch.setattr(server, "socket_path", lambda port: Path(directory) / "test.sock")
         task = asyncio.create_task(server.serve("127.0.0.1", 0, Config()))
         try:
@@ -454,7 +471,7 @@ def test_confirmation_approval_and_task_events(monkeypatch):
 
     async def run():
         async with client("background") as (ws, s):
-            s.cfg.provider = "openrouter:test/planner"
+            s.cfg.provider = "claude-plan"
             work = asyncio.create_task(s.call("act", lines=[DELETE]))
             q = await until(ws, "confirm.request")
             await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
@@ -484,13 +501,12 @@ def test_malformed_media_does_not_end_session():
                 '{"type":"client.state","data":[]}',
                 "[" * 2000 + "]" * 2000,
                 frame(16),
-                HEADER.pack(2, 1, 2) + b"x",
                 HEADER.pack(1, 1, 18) + b"bad",
             ):
                 await ws.send(bad)
                 await until(ws, "error", code="bad_event")
             await ws.send(frame(18))
-            await send(ws, "input.text.append", text="continue")
+            await send(ws, "input.text.append", text="next step")
             assert (await until(ws, "computer.commands"))["cmds"][0]["seq"] == 18
 
     asyncio.run(run())
@@ -540,7 +556,7 @@ def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
                 ready.set_result(listener.sockets[0].getsockname()[1])
                 yield listener
 
-        monkeypatch.setattr(server, "listen", capture_port)
+        monkeypatch.setattr(server, "ws_serve", capture_port)
         monkeypatch.setattr(server, "socket_path", lambda port: Path(directory) / "test.sock")
         task = asyncio.create_task(server.serve("127.0.0.1", 0, Config()))
         try:

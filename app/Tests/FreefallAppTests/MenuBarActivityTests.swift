@@ -22,11 +22,3 @@ func tasksKeepTheirStatusWithTheMicClosed(label: BuddyState) {
     #expect(activity.displayLabel == label)
     #expect(activity.isActive)
 }
-
-@Test func pausedTaskKeepsItsLabelAndReflectsWhetherTheMicIsOpen() {
-    let closed = MenuBarActivity(label: .paused, microphoneOpen: false)
-    let open = MenuBarActivity(label: .paused, microphoneOpen: true)
-    #expect(closed.displayLabel == .paused)
-    #expect(!closed.isActive)
-    #expect(open.isActive)
-}

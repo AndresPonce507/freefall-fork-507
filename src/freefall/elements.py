@@ -15,7 +15,9 @@ screenshot does not show reaches a model through the table.
 from __future__ import annotations
 
 import asyncio
+import math
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -23,26 +25,60 @@ from .commands import element_name, element_role, quote
 
 MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this many
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
-MAX_TEXT = 200
+MAX_TEXT = 400  # one text value from the client; a read-out may need a whole email
 PROMPT_VALUE_CHARS = 60
+READ_VALUE_CHARS = 400  # per text when the request is a read-out
+READ_TOTAL_CHARS = 6000  # all the text in one read-out list
 TEXT_KEYS = ("title", "label", "placeholder", "id", "value")
 ACTIONABLE = {
     "AXButton", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXLink",
     "AXDisclosureTriangle", "AXTab", "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXCell", "AXRow",
     "AXSlider", "AXIncrementor", "AXColorWell",
 }
+TEXT_ROLES = frozenset({"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"})
+EDITABLE = TEXT_ROLES | {"AXSecureTextField"}
 
 
 def _clean_text(v: Any) -> str | None:
     """One line of printable text, capped; None when empty or not a string."""
     if not isinstance(v, str):
         return None
-    s = " ".join("".join(ch if ch.isprintable() else " " for ch in v).split())
+    s = " ".join("".join(ch if ch.isprintable() else "" if unicodedata.category(ch) == "Cf" else " " for ch in v).split())
     return s[:MAX_TEXT] or None
+
+
+def _shown(sep: str, part: str) -> str:
+    """` "text"` after `sep`, or nothing when the budget left no text."""
+    return f"{sep}{quote(part)}" if part else ""
 
 
 def _int(v: Any) -> int | None:
     return v if type(v) is int and -(2**31) <= v < 2**31 else None
+
+
+def _spend(items: list[tuple[int, dict]], cap: int, room: float, mark: bool) -> tuple[dict[int, tuple[str, str]], int]:
+    """Each element's name and value cut to `cap`, from a budget of `room` spent on the longest first.
+
+    `mark` ends a cut text with `…`. Returns the texts by element and how many got no room."""
+    shown: dict[int, tuple[str, str]] = {}
+    left = 0
+
+    def take(s: str | None) -> str:
+        nonlocal room, left
+        if not s:
+            return ""
+        part = s[: int(min(cap, room))]
+        room -= len(part)
+        left += not part
+        return part + "…" if mark and part and len(part) < len(s) else part
+
+    def size(item: tuple[int, dict]) -> int:
+        return len(element_name(item[1]) or "") + len(item[1].get("value") or "")
+
+    for n, el in sorted(items, key=lambda item: -size(item)):
+        name, value = element_name(el), el.get("value")
+        shown[n] = (take(name), take(value) if value != name else "")
+    return shown, left
 
 
 @dataclass
@@ -53,6 +89,7 @@ class ElementTable:
     height: int
     elements: dict[int, dict]
     truncated: bool = False
+    title: str = ""  # the front window's title, which the client sends with the list
     t: float = field(default_factory=time.monotonic)
 
     def get(self, n: int) -> dict | None:
@@ -64,28 +101,30 @@ class ElementTable:
     def fits(self, width: int, height: int) -> bool:
         return (self.width, self.height) == (width, height)
 
-    def lines(self, space: str = "pixels", limit: int = MAX_ELEMENTS) -> list[str]:
+    def lines(self, space: str = "pixels", limit: int = MAX_ELEMENTS, read: bool = False) -> list[str]:
         """Compact prompt lines: `#2 button "Search" @734,144`.
 
         The point is the element's centre in the coordinate space the model
         writes (pixels or the 0-1000 grid), so it can match ids to the image.
+        `read` (a read-out request) carries each text up to READ_VALUE_CHARS,
+        READ_TOTAL_CHARS in all, the longest texts first, a cut text ending in
+        `…` and a last line counting the texts left out; otherwise each text is
+        cut to PROMPT_VALUE_CHARS.
         """
+        items = list(self.elements.items())[:limit]
+        cap, room = (READ_VALUE_CHARS, READ_TOTAL_CHARS) if read else (PROMPT_VALUE_CHARS, math.inf)
+        shown, left = _spend(items, cap, room, read)
         out = []
-        for n, el in list(self.elements.items())[:limit]:
+        for n, el in items:
             cx, cy = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
             if space == "norm1000":
                 cx, cy = round(cx * 1000 / max(1, self.width)), round(cy * 1000 / max(1, self.height))
-            name = element_name(el)
-            line = f"#{n} {element_role(el)}"
-            if name:
-                line += " " + quote(name[:PROMPT_VALUE_CHARS])
-            value = el.get("value")
-            if value and value != name:
-                line += " = " + quote(value[:PROMPT_VALUE_CHARS])
+            name, value = shown[n]
+            line = f"#{n} {element_role(el)}" + _shown(" ", name) + _shown(" = ", value)
             if el.get("enabled") is False:
                 line += " (disabled)"
             out.append(f"{line} @{cx},{cy}")
-        return out
+        return out + ([f"(texts left out, no room: {left})"] if left else [])
 
     def state_text(self, limit: int = 40) -> str:
         """Names and values for a decision question ("App state ...")."""
@@ -99,6 +138,31 @@ class ElementTable:
                 s += f" = {quote(value[:PROMPT_VALUE_CHARS])}"
             parts.append(s)
         return "; ".join(parts)
+
+
+def _add_element(out: dict[int, dict], e: Any, w: int, h: int) -> None:
+    """Check one element of the payload; add it to `out` when its centre is on the w x h frame."""
+    if not isinstance(e, dict):
+        raise ValueError("invalid element")
+    n, role = _int(e.get("n")), _clean_text(e.get("role"))
+    box = [_int(e.get(k)) for k in ("x", "y", "w", "h")]
+    if n is None or n < 1 or role is None or None in box or n in out:
+        raise ValueError("invalid element")
+    x, y, ew, eh = box
+    if ew <= 0 or eh <= 0 or not (0 <= x + ew // 2 < w and 0 <= y + eh // 2 < h):
+        return  # not on the frame: the model cannot see it, so it does not get it
+    el: dict[str, Any] = {"role": role[:64], "x": x, "y": y, "w": ew, "h": eh}
+    for k in TEXT_KEYS:
+        v = _clean_text(e.get(k))
+        if v:
+            el[k] = v
+    if e.get("enabled") is False:
+        el["enabled"] = False
+    if e.get("focused") is True:
+        el["focused"] = True
+    if e.get("read") is True:  # read off the screen by the client, not told by the app
+        el["read"] = True
+    out[n] = el
 
 
 def parse_table(data: dict) -> ElementTable:
@@ -119,27 +183,12 @@ def parse_table(data: dict) -> ElementTable:
     w, h = frame
     out: dict[int, dict] = {}
     for e in els:
-        if not isinstance(e, dict):
-            raise ValueError("invalid element")
-        n, role = _int(e.get("n")), _clean_text(e.get("role"))
-        box = [_int(e.get(k)) for k in ("x", "y", "w", "h")]
-        if n is None or n < 1 or role is None or None in box or n in out:
-            raise ValueError("invalid element")
-        x, y, ew, eh = box
-        if ew <= 0 or eh <= 0 or not (0 <= x + ew // 2 < w and 0 <= y + eh // 2 < h):
-            continue  # not on the frame: the model cannot see it, so it does not get it
-        el: dict[str, Any] = {"role": role[:64], "x": x, "y": y, "w": ew, "h": eh}
-        for k in TEXT_KEYS:
-            v = _clean_text(e.get(k))
-            if v:
-                el[k] = v
-        if e.get("enabled") is False:
-            el["enabled"] = False
-        out[n] = el
+        _add_element(out, e, w, h)
         if len(out) >= MAX_ELEMENTS:
             break
     capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
-    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped)
+    title = data.get("title") if isinstance(data.get("title"), str) else ""
+    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped, title=title[:200])
 
 
 class ElementStore:

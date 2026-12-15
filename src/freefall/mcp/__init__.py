@@ -16,7 +16,7 @@ from starlette.responses import Response
 from pydantic import BaseModel, Field
 
 from ..config import load_config
-from ..server import Session, socket_path
+from ..server import Session, outside, socket_path
 
 Mode = Literal["dry-run", "background", "drive", "guide"]
 
@@ -106,7 +106,7 @@ class Bridge:
                 return response["value"]
         if not self.local:
             self.local = Session(load_config())
-        return await self.local.call(op, **args)
+        return await outside.call(self.local, dict(op=op, **args))
 
 
 def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
@@ -144,14 +144,11 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     async def freefall_run_task(
         text: str,
         mode: Mode | None = None,
-        provider: str | None = None,
-        decider: str | None = None,
     ) -> dict:
         """Start a task in `mode`, or in the app's current mode (Background by default; dry-run
-        without the app). Poll freefall_task_status with task_id. Drive needs explicit app consent."""
-        return await bridge.call(
-            "run_task", text=text, mode=mode, provider=provider, decider=decider
-        )
+        without the app). He is asked on screen first, in every mode; a no, or no answer, refuses.
+        Poll freefall_task_status with task_id. Drive needs explicit app consent."""
+        return await bridge.call("run_task", text=text, mode=mode)
 
     @m.tool()
     async def freefall_task_status(id: int) -> dict:
@@ -165,7 +162,8 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
 
     @m.tool()
     async def freefall_act(lines: list[str]) -> list[str]:
-        """Run validated command lines in order through safety in the current mode. Coordinates are JPEG pixels."""
+        """Run validated command lines in order through safety in the current mode. Coordinates are JPEG pixels.
+        He is asked on screen first, in every mode; a no, or no answer, refuses. Over 300 characters is refused."""
         return await bridge.call("act", lines=lines)
 
     @m.tool()

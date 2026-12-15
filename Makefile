@@ -9,7 +9,7 @@ help:
 	@echo "make app-debug   same, with a faster debug build of the app"
 	@echo "make app-stable  same, signed with a local identity so rebuilds keep macOS permissions"
 	@echo "make open        open app/build/Freefall.app"
-	@echo "make doctor      check permissions, keys and models, with fixes in plain words"
+	@echo "make doctor      check permissions and your Claude plan, with fixes in plain words"
 	@echo "make demo        safe dry run in the terminal with the scripted demo model (no key)"
 	@echo "make brain       run the brain on ws://127.0.0.1:8765 (the app starts one by itself)"
 	@echo "make test        Python tests and Swift tests"

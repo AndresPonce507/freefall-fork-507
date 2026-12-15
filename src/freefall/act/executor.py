@@ -22,6 +22,7 @@ class ExecResult:
     posted_t: float | None = None  # session time the last OS event was posted
     injected: bool = False
     error: str | None = None
+    answer: str | None = None  # text the client sent back for the brain to read (`find file`)
 
 
 class Executor:
@@ -34,6 +35,9 @@ class Executor:
 
     async def execute(self, cmd: Command, frame: Frame | None) -> ExecResult:
         res = ExecResult(cmd)
+        if cmd.verb == "named":
+            res.error = "unbound name"  # only the brain, with a table, turns it into an element line
+            return res
         if cmd.verb in ELEMENT_VERBS:
             # Only a client that sent the element table can act on its ids.
             res.error = "element commands need a client with an element table"

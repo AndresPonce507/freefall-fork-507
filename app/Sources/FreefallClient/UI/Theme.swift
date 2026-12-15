@@ -92,15 +92,16 @@ public enum Theme {
     public enum Buddy {
         public static let size: CGFloat = 28
         public static let tip = CGPoint(x: 3, y: 3)
-        public static let tipToCenter = CGSize(width: 13, height: 13)
         public static let restOffset = CGSize(width: 24, height: 20)
-        public static let breathPeriod: Double = 3.6
-        public static func flightDuration(_ d: CGFloat) -> Double { min(max(Double(d) / 900, 0.55), 1.2) }
+        public static func flightDuration(_ d: CGFloat) -> Double { min(max(Double(d) / 3000, 0.12), 0.22) }
+        /// Under this distance the Drop jumps there; the action fires on the next frame.
+        public static let jumpDistance: CGFloat = 4
+        /// The action's delay after a jump with Reduce Motion on.
+        public static let reducedLanding: Double = 0.05
         public static func arcLift(_ d: CGFloat) -> CGFloat { min(d * 0.22, 110) }
         public static let trailSamples = 12
         public static let trailStep: Double = 0.022
         public static let maxTilt: Double = 40
-        public static let pillGap: CGFloat = 22
     }
 
     public enum Accessibility {

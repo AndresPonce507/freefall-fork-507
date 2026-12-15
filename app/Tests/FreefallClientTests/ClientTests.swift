@@ -1,3 +1,4 @@
+import ApplicationServices
 import AVFoundation
 import CoreGraphics
 import Foundation
@@ -49,6 +50,7 @@ import Testing
         // while another app (pid 999) stays frontmost: no key event may be posted.
         let poster = RecordingPoster()
         let e = Executor(mode: .drive, targetApp: "FixtureApp", poster: poster)
+        e.runningPID = { _ in 42 }
         e.frontmostPID = { 999 }
         e.frontmostWait = 0.05
         var clicks = 0
@@ -146,6 +148,8 @@ import Testing
     @Test func driveRefusesPressesOffTheTargetWindows() {
         let poster = RecordingPoster()
         let ex = Executor(mode: .drive, targetApp: "FixtureApp", poster: poster)
+        ex.runningPID = { _ in 42 }
+        ex.frontmostPID = { 42 }
         ex.windowStack = { [StackedWindow(x: 100, y: 100, w: 200, h: 100, isTarget: true),
                             StackedWindow(x: 400, y: 100, w: 100, h: 100, isTarget: true)] }
         ex.pointerLocation = { (350, 150) }
@@ -299,16 +303,6 @@ import Testing
         #expect(logged.contains("cmd c1: Blocked by Slack"))
     }
 
-    @Test func keychainInsertOnlyWhenMissing() {
-        var inserts = 0
-        func insert() -> OSStatus { inserts += 1; return errSecSuccess }
-        #expect(!KeychainWrite.save(update: { errSecAuthFailed }, insert: insert))
-        #expect(KeychainWrite.save(update: { errSecSuccess }, insert: insert))
-        #expect(inserts == 0)
-        #expect(KeychainWrite.save(update: { errSecItemNotFound }, insert: insert))
-        #expect(inserts == 1)
-    }
-
     @MainActor @Test func stopCancelsWaitAndQueue() async throws {
         let s = ClientSession(config: SessionConfig())
         var results = [String]()
@@ -386,6 +380,45 @@ import Testing
         let ours = UserInputTap.observe(.leftMouseDown, event(.leftMouseDown, tag: Freefall.eventTag), time: 3)
         #expect(ours?.isOurs == true)
         #expect(UserInputTap.observe(.tapDisabledByTimeout, event(.leftMouseDown), time: 4) == nil)
+    }
+
+    @Test func theEscTapIsBuiltOnceAndOnlyTheMouseMoveTapComesAndGoes() {
+        func hears(_ mask: CGEventMask, _ t: CGEventType) -> Bool { mask & (CGEventMask(1) << t.rawValue) != 0 }
+        for t: CGEventType in [.mouseMoved, .leftMouseDragged, .rightMouseDragged] {
+            #expect(hears(UserInputTap.motionMask, t) && !hears(UserInputTap.keyMask, t))
+        }
+        for t: CGEventType in [.keyDown, .leftMouseDown, .scrollWheel] { #expect(hears(UserInputTap.keyMask, t) && !hears(UserInputTap.motionMask, t)) }
+        let tap = UserInputTap(clock: SessionClock())
+        var made: [CGEventMask] = []
+        var refuseMotion = false
+        var logs = 0
+        tap.log = { _ in logs += 1 }
+        tap.makeTap = { mask in
+            made.append(mask)
+            return refuseMotion && mask == UserInputTap.motionMask ? nil : CFMachPortCreate(nil, { _, _, _, _ in }, nil, nil)
+        }
+        tap.watchMotion(true)  // no tap yet: only the wish is kept, nothing is created
+        #expect(made.isEmpty && tap.watchingMotion && tap.start() && tap.motionTap != nil)
+        let esc = tap.tap
+        for on in [false, true, true, false, true] { tap.watchMotion(on) }  // two commands within milliseconds
+        #expect(tap.tap === esc && made.filter { $0 == UserInputTap.keyMask }.count == 1 && made.count == 4)
+        tap.stop()  // stop while the motion tap is on
+        #expect(tap.tap == nil && tap.motionTap == nil)
+        refuseMotion = true
+        #expect(tap.start())
+        tap.watchMotion(false); tap.watchMotion(true)
+        #expect(tap.tap != nil && tap.motionTap == nil && logs == 1)  // refused: Esc still heard, said once
+    }
+
+    @MainActor @Test func aRunningCommandWatchesTheMouseAndAStopEndsIt() {
+        let s = ClientSession(config: SessionConfig())
+        let t = UserInputTap(clock: s.clock)
+        s.tap = t
+        s.queue = [WireCommand(cmdID: "w", line: "wait 1000", frameSeq: nil, mode: "dry-run")]
+        s.pump()
+        #expect(t.watchingMotion)
+        s.userStop()
+        #expect(!t.watchingMotion)
     }
 
     @Test func tapInterruptsWhileBusyAndEscTwiceKills() {
@@ -546,7 +579,7 @@ import Testing
         let s = CGPoint(x: 100, y: 500), t = CGPoint(x: 700, y: 500)
         let f = Flight.plan(from: s, to: t, at: 0)
         #expect(f.control.y < 500)  // over, never under
-        #expect(f.duration >= 0.55 && f.duration <= 1.2)
+        #expect(f.duration >= 0.12 && f.duration <= 0.22)
         let end = f.pose(at: f.duration)
         #expect(abs(end.point.x - 700) < 0.01 && abs(end.point.y - 500) < 0.01)
         let mid = f.pose(at: f.duration / 2)
@@ -581,26 +614,18 @@ import Testing
         #expect(m.confirm == nil)
     }
 
-    @Test func leavingTheWaitingStateAnswersNoOnce() {
+    @Test func hisAnswerIsSentOnce() {
         let m = BuddyModel()
         var answers: [(String, Bool)] = []
         m.onConfirm = { id, ok in answers.append((id, ok)) }
-        m.requestConfirm(id: "c1", summary: "Press Send", countdown: 10)
-        m.showError("Brain disconnected")
-        #expect(m.confirm == nil)
-        #expect(answers.count == 1 && answers[0].0 == "c1" && answers[0].1 == false)
-        // A user answer is sent once, not followed by a second "no".
         m.requestConfirm(id: "c2", summary: "Press Send", countdown: 10)
         m.answerConfirm(true)
-        #expect(answers.count == 2 && answers[1].0 == "c2" && answers[1].1 == true)
+        m.showError("Brain disconnected")
+        #expect(answers.count == 1 && answers[0].0 == "c2" && answers[0].1 == true)
     }
 
-    @Test func bubbleTypesOnThenFades() {
+    @Test func bubbleStaysThenFades() {
         let b = BuddyModel.Bubble(text: "Found Jev. One result.", style: .say, start: 10)
-        #expect(b.visible(at: 0) == 0)
-        #expect(b.visible(at: 9.98) == 0)
-        #expect(b.visible(at: 10.1) < b.text.count)
-        #expect(b.visible(at: 11.0) == b.text.count)
         #expect(b.opacity(at: 11.0) == 1)
         #expect(b.expired(at: 20))
     }

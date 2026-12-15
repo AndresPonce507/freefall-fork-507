@@ -42,6 +42,3 @@ class Mapping:
         if not (0 <= lx < self.width_pt and 0 <= ly < self.height_pt):
             return None
         return int(lx * self.shot_w / self.width_pt), int(ly * self.shot_h / self.height_pt)
-
-    def scale_delta(self, dx: float, dy: float) -> tuple[float, float]:
-        return dx * self.width_pt / self.shot_w, dy * self.height_pt / self.shot_h

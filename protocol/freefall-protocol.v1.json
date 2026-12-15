@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out"],
+  "x-capabilities": ["ax.query", "ax.elements", "voice.out"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "bad_command"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop"],
   "$ref": "#/$defs/Envelope",
@@ -34,12 +34,12 @@
       "additionalProperties": false,
       "properties": {
         "type": {"enum": [
-          "session.create", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
+          "session.create", "input.text.append", "input.audio.end", "input.speech", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
-          "live.start", "live.stop", "ax.result", "ax.elements",
+          "ax.result", "ax.elements", "ax.menu",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query"
+          "ax.query", "companion.aim"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -50,16 +50,16 @@
         {"if": {"properties": {"type": {"const": "session.create"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/SessionCreate"}}}},
         {"if": {"properties": {"type": {"const": "input.text.append"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputTextAppend"}}}},
         {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"const": "input.speech"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputSpeech"}}}},
         {"if": {"properties": {"type": {"const": "computer.command.results"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/CommandResults"}}}},
         {"if": {"properties": {"type": {"const": "computer.input.nack"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputNack"}}}},
         {"if": {"properties": {"type": {"enum": ["task.activate", "task.dismiss", "task.finish"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/TaskAction"}}}},
         {"if": {"properties": {"type": {"const": "confirm.reply"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/ConfirmReply"}}}},
         {"if": {"properties": {"type": {"const": "client.state"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/ClientState"}}}},
         {"if": {"properties": {"type": {"const": "media.frame.meta"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/FrameMeta"}}}},
-        {"if": {"properties": {"type": {"const": "live.start"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/LiveStart"}}}},
-        {"if": {"properties": {"type": {"const": "live.stop"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
         {"if": {"properties": {"type": {"const": "ax.result"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXResult"}}}},
         {"if": {"properties": {"type": {"const": "ax.elements"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXElements"}}}},
+        {"if": {"properties": {"type": {"const": "ax.menu"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXMenu"}}}},
         {"if": {"properties": {"type": {"const": "session.created"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionCreated"}}}},
         {"if": {"properties": {"type": {"const": "computer.label.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LabelUpdated"}}}},
         {"if": {"properties": {"type": {"const": "computer.commands"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Commands"}}}},
@@ -70,10 +70,8 @@
         {"if": {"properties": {"type": {"const": "task.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskUpdated"}}}},
         {"if": {"properties": {"type": {"const": "clock.report"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ClockReport"}}}},
         {"if": {"properties": {"type": {"const": "error"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Error"}}}},
-        {"if": {"properties": {"type": {"const": "live.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveState"}}}},
-        {"if": {"properties": {"type": {"const": "live.transcript"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveTranscript"}}}},
-        {"if": {"properties": {"type": {"const": "live.activity"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveActivity"}}}},
-        {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}}
+        {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}},
+        {"if": {"properties": {"type": {"const": "companion.aim"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/CompanionAim"}}}}
       ]
     },
     "BrainEnvelope": {
@@ -81,7 +79,7 @@
       "required": ["type", "id", "session", "ts", "data"]
     },
     "Empty": {
-      "x-events": ["input.audio.end", "live.stop"], "x-direction": "client-to-brain",
+      "x-events": ["input.audio.end"], "x-direction": "client-to-brain",
       "type": "object", "additionalProperties": false, "properties": {},
       "examples": [{}]
     },
@@ -91,7 +89,7 @@
 
     "SessionCreate": {
       "x-events": ["session.create"], "x-direction": "client-to-brain", "x-swift": "SessionCreate",
-      "description": "First event of every session. capture \"screen\" (the default) sends the full display; \"app\" (Private mode) only target_app's windows. Without capture, a client that names target_app is treated as \"app\" (older clients). confirmations false: the brain never asks for confirmation (deny rules still apply). Guide explains and points, never acts.",
+      "description": "First event of every session. nonce is a fresh value per session: the brain answers with proof in session.created. capture \"screen\" (the default) sends the full display; \"app\" (Private mode) only target_app's windows. Without capture, a client that names target_app is treated as \"app\" (older clients). confirmations false: the brain never asks for confirmation (deny rules still apply). Guide explains and points, never acts.",
       "type": "object",
       "required": ["mode", "modes"],
       "additionalProperties": false,
@@ -105,9 +103,10 @@
         "capabilities": {"type": "array", "items": {"type": "string"}},
         "drive_consent": {"type": "boolean"},
         "capture": {"enum": ["screen", "app"]},
-        "confirmations": {"type": "boolean"}
+        "confirmations": {"type": "boolean"},
+        "nonce": {"type": "string", "minLength": 1, "maxLength": 128}
       },
-      "examples": [{"client": "Freefall.app/0.2", "displays": [{"id": 1, "width_pt": 1512, "height_pt": 982, "scale": 2, "origin": [0, 0]}], "modes": ["dry-run"], "mode": "dry-run", "input_backend": "dry-run", "capabilities": ["ax.query", "ax.elements", "live", "voice.out"]}]
+      "examples": [{"client": "Freefall.app/0.2", "nonce": "6f1c0a9e5b2d4c7e8a3f1b0d9c8e7a6b", "displays": [{"id": 1, "width_pt": 1512, "height_pt": 982, "scale": 2, "origin": [0, 0]}], "modes": ["dry-run"], "mode": "dry-run", "input_backend": "dry-run", "capabilities": ["ax.query", "ax.elements", "voice.out"]}]
     },
     "Display": {
       "x-swift": "DisplayInfo", "x-direction": "client-to-brain",
@@ -123,11 +122,26 @@
       },
       "examples": [{"id": 1, "width_pt": 1920, "height_pt": 1080, "scale": 1.25, "origin": [-1920, 0]}]
     },
+    "SelectedText": {
+      "description": "Text the Mac read because his words asked for it (selected, copied): at most 4000 characters, empty when there was nothing. It is data for the first turn only and is never stored.",
+      "type": "string", "maxLength": 4000
+    },
+    "TextKinds": {
+      "description": "Which of the two a note is about.",
+      "type": "array", "items": {"enum": ["selected", "clipboard"]}, "uniqueItems": true, "maxItems": 2
+    },
     "InputTextAppend": {
-      "x-events": ["input.text.append"], "x-direction": "client-to-brain",
+      "x-events": ["input.text.append"], "x-direction": "client-to-brain", "x-swift": "InputTextAppend",
+      "description": "A typed request. selected and clipboard are present only when the words asked for them; cut lists those the Mac cut at 4000 characters; withheld lists those it did not read (a password manager, a secure field, a clipboard marked secret).",
       "type": "object", "required": ["text"], "additionalProperties": false,
-      "properties": {"text": {"type": "string"}},
-      "examples": [{"text": "show me a dry run"}]
+      "properties": {
+        "text": {"type": "string"},
+        "selected": {"$ref": "#/$defs/SelectedText"},
+        "clipboard": {"$ref": "#/$defs/SelectedText"},
+        "cut": {"$ref": "#/$defs/TextKinds"},
+        "withheld": {"$ref": "#/$defs/TextKinds"}
+      },
+      "examples": [{"text": "show me a dry run"}, {"text": "reply with what I copied", "clipboard": "See you at 5.", "cut": [], "withheld": []}]
     },
     "CommandResults": {
       "x-events": ["computer.command.results"], "x-direction": "client-to-brain", "x-swift": "CommandResults",
@@ -151,7 +165,7 @@
       "x-events": ["computer.input.nack"], "x-direction": "client-to-brain", "x-swift": "InputNack",
       "type": "object", "required": ["scope", "cmd_ids", "released"], "additionalProperties": false,
       "properties": {
-        "scope": {"enum": ["user-input", "escape", "permission"]},
+        "scope": {"enum": ["user-input", "bump", "escape", "permission"]},
         "cmd_ids": {"type": "array", "items": {"type": "string"}},
         "released": {"type": "array", "items": {"type": "string"}}
       },
@@ -179,6 +193,7 @@
         "pointer": {"type": "object", "required": ["x", "y"], "additionalProperties": false,
                     "properties": {"x": {"type": "number"}, "y": {"type": "number"}}},
         "drive_consent": {"type": "boolean"},
+        "displays": {"type": "array", "items": {"$ref": "#/$defs/Display"}, "description": "Sent when the display he works on changes."},
         "ax_focus": {"type": "object", "required": ["role", "title"], "additionalProperties": false,
                      "properties": {"role": {"type": "string"}, "title": {"type": "string"}}}
       },
@@ -194,16 +209,11 @@
         "display": {"$ref": "#/$defs/DisplayId"},
         "scale": {"type": "number"},
         "changed_rect": {"type": "array", "items": {"type": "integer"}, "maxItems": 4},
+        "changed_rects": {"type": "array", "maxItems": 4, "items": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4}},
         "region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
         "windows": {"type": "integer", "minimum": 0}
       },
       "examples": [{"seq": 17, "width": 1280, "height": 800, "display": 1, "scale": 2, "changed_rect": []}]
-    },
-    "LiveStart": {
-      "x-events": ["live.start"], "x-direction": "client-to-brain", "x-swift": "LiveStart",
-      "type": "object", "additionalProperties": false,
-      "properties": {"provider": {"type": ["string", "null"]}},
-      "examples": [{}]
     },
     "AXElement": {
       "x-swift": "AXElementInfo", "x-direction": "client-to-brain",
@@ -218,6 +228,8 @@
         "id": {"type": "string"},
         "value": {"type": "string"},
         "enabled": {"type": "boolean"},
+        "focused": {"type": "boolean", "const": true},
+        "read": {"type": "boolean", "const": true, "description": "Read off the screen by the client, not listed by the app."},
         "x": {"type": "integer"}, "y": {"type": "integer"}, "w": {"type": "integer"}, "h": {"type": "integer"}
       },
       "examples": [{"n": 2, "role": "field", "placeholder": "Search", "enabled": false, "x": 10, "y": 20, "w": 200, "h": 24}]
@@ -236,7 +248,7 @@
     },
     "AXElements": {
       "x-events": ["ax.elements"], "x-direction": "client-to-brain", "x-swift": "AXElements",
-      "description": "Only from a client bound to one target app (pid plus start time).",
+      "description": "From a client bound to one target app (pid plus start time), or a whole-screen client reading the front app: then app and bundle name that app. A table from another app replaces the last one.",
       "type": "object", "required": ["table", "frame_seq", "frame"], "additionalProperties": false,
       "properties": {
         "table": {"type": "string"},
@@ -244,21 +256,73 @@
         "frame": {"$ref": "#/$defs/Size"},
         "elements": {"type": "array", "maxItems": 150, "items": {"$ref": "#/$defs/AXElement"}},
         "truncated": {"type": "boolean"},
-        "unchanged": {"type": "boolean"}
+        "unchanged": {"type": "boolean"},
+        "app": {"type": "string"},
+        "bundle": {"type": "string"},
+        "title": {"type": "string", "maxLength": 200, "description": "Title of the front window (at most 200 characters), so the engine knows which page he is on."}
       },
       "examples": [{"table": "t1", "frame_seq": 17, "frame": [1280, 800], "elements": [{"n": 1, "role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}]}]
     },
 
+    "InputSpeech": {
+      "x-events": ["input.speech"], "x-direction": "client-to-brain", "x-swift": "InputSpeech",
+      "description": "Words while he talks, from the Mac's own recogniser. text is the whole utterance so far; final true ends it. Only a final one may carry selected or clipboard (see InputTextAppend).",
+      "type": "object", "required": ["utterance", "text", "final"], "additionalProperties": false,
+      "properties": {
+        "utterance": {"type": "string", "minLength": 1, "maxLength": 128},
+        "text": {"type": "string"},
+        "final": {"type": "boolean"},
+        "pointer": {"type": "object", "required": ["x", "y"], "additionalProperties": false,
+                    "properties": {"x": {"type": "number"}, "y": {"type": "number"}}},
+        "selected": {"$ref": "#/$defs/SelectedText"},
+        "clipboard": {"$ref": "#/$defs/SelectedText"},
+        "cut": {"$ref": "#/$defs/TextKinds"},
+        "withheld": {"$ref": "#/$defs/TextKinds"}
+      },
+      "examples": [
+        {"utterance": "u_12", "text": "reply to this email", "final": false, "pointer": {"x": 1, "y": 2}},
+        {"utterance": "u_12", "text": "reply to this email", "final": true},
+        {"utterance": "u_13", "text": "translate what I selected", "final": true, "selected": "Buenos días", "withheld": ["clipboard"]}
+      ]
+    },
+    "AXMenu": {
+      "x-events": ["ax.menu"], "x-direction": "client-to-brain", "x-swift": "AXMenu",
+      "description": "The front app's menu bar, read without opening a menu: titles, enabled, and the shortcut in Freefall's combo grammar. At most 400 items.",
+      "type": "object", "required": ["app", "items"], "additionalProperties": false,
+      "properties": {
+        "app": {"type": "string"},
+        "bundle": {"type": "string"},
+        "items": {"type": "array", "maxItems": 400, "items": {"$ref": "#/$defs/AXMenuItem"}}
+      },
+      "examples": [{"app": "Notes", "bundle": "com.apple.Notes", "items": [
+        {"path": ["File", "New Note"], "keys": "cmd+n", "enabled": true},
+        {"path": ["File", "Close"], "enabled": true}
+      ]}]
+    },
+    "AXMenuItem": {
+      "x-swift": "AXMenuItem", "x-direction": "client-to-brain",
+      "description": "keys is absent when the item has no shortcut.",
+      "type": "object", "required": ["path", "enabled"], "additionalProperties": false,
+      "properties": {
+        "path": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "keys": {"type": "string"},
+        "enabled": {"type": "boolean"}
+      },
+      "examples": [{"path": ["Edit", "Copy"], "keys": "cmd+c", "enabled": true}]
+    },
     "SessionCreated": {
       "x-events": ["session.created"], "x-direction": "brain-to-client", "x-swift": "SessionCreated",
+      "description": "proof is hex(HMAC-SHA256(FREEFALL_APP_TOKEN, nonce)) of the session.create nonce; the app sends nothing else until it checks.",
       "type": "object", "required": ["session", "brain"], "additionalProperties": false,
       "properties": {
         "session": {"type": "string"},
         "brain": {"type": "string"},
         "provider": {"type": ["string", "null"]},
-        "decider": {"type": ["string", "null"]}
+        "decider": {"type": ["string", "null"]},
+        "proof": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "password_apps": {"type": "array", "items": {"type": "string"}, "description": "Compact lower-case app names whose selection and clipboard the Mac never reads for a request."}
       },
-      "examples": [{"session": "s_1", "brain": "freefall/0.2", "provider": "fake:demo", "decider": "local"}]
+      "examples": [{"session": "s_1", "brain": "freefall/0.2", "provider": "fake:demo", "decider": "local", "proof": "3b7e0f4c9a1d2e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b"}]
     },
     "LabelUpdated": {
       "x-events": ["computer.label.updated"], "x-direction": "brain-to-client", "x-swift": "LabelUpdated",
@@ -308,15 +372,17 @@
     },
     "ConfirmRequest": {
       "x-events": ["confirm.request"], "x-direction": "brain-to-client", "x-swift": "ConfirmRequest",
-      "description": "A client without UI answers from its policy; the default is deny. A timeout is a denial.",
+      "description": "A client without UI answers from its policy; the default is deny. A timeout is a denial. auto true (with countdown_s 4) is a countdown for sending or deleting: the client shows it with a Stop button and answers yes only when it ran out on a pill he could see; every other end, and an absent or false auto, means no.",
       "type": "object", "required": ["confirm_id", "summary", "countdown_s"], "additionalProperties": false,
       "properties": {
         "confirm_id": {"type": "string"},
         "cmd_id": {"type": ["string", "null"]},
         "summary": {"type": "string"},
-        "countdown_s": {"type": "number"}
+        "countdown_s": {"type": "number"},
+        "auto": {"type": "boolean"}
       },
-      "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60}]
+      "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60},
+                   {"confirm_id": "0005", "cmd_id": "0005", "summary": "press cmd+delete", "countdown_s": 4, "auto": true}]
     },
     "InkDraw": {
       "x-events": ["ink.draw"], "x-direction": "brain-to-client", "x-swift": "InkDraw",
@@ -364,36 +430,26 @@
       "properties": {"code": {"type": "string"}, "message": {"type": "string"}},
       "examples": [{"code": "dry_run_only", "message": "a scripted model plans in dry-run only"}]
     },
-    "LiveState": {
-      "x-events": ["live.state"], "x-direction": "brain-to-client", "x-swift": "LiveState",
-      "type": "object", "required": ["on"], "additionalProperties": false,
-      "properties": {
-        "on": {"type": "boolean"},
-        "provider": {"type": ["string", "null"]},
-        "fps": {"type": ["number", "null"]},
-        "audio_rate": {"type": "integer"},
-        "error": {"type": "string"}
-      },
-      "examples": [{"on": true, "provider": "fake-live", "fps": 1, "audio_rate": 24000}]
-    },
-    "LiveTranscript": {
-      "x-events": ["live.transcript"], "x-direction": "brain-to-client", "x-swift": "LiveTranscript",
-      "type": "object", "required": ["role", "text"], "additionalProperties": false,
-      "properties": {"role": {"enum": ["user", "agent"]}, "text": {"type": "string"}, "final": {"type": "boolean"}},
-      "examples": [{"role": "agent", "text": "Opening the search field", "final": false}]
-    },
-    "LiveActivity": {
-      "x-events": ["live.activity"], "x-direction": "brain-to-client", "x-swift": "LiveActivity",
-      "type": "object", "required": ["who", "active"], "additionalProperties": false,
-      "properties": {"who": {"enum": ["user", "agent"]}, "active": {"type": "boolean"}, "interrupted": {"type": "boolean"}},
-      "examples": [{"who": "agent", "active": false, "interrupted": true}]
-    },
     "AXQuery": {
       "x-events": ["ax.query"], "x-direction": "brain-to-client", "x-swift": "AXQuery",
       "description": "Only sent to clients whose session.create capabilities include ax.query. The answer holds only the bound target app's elements, or the frontmost app's in a session without a target.",
       "type": "object", "required": ["query_id"], "additionalProperties": false,
       "properties": {"query_id": {"type": "string"}, "app": {"type": ["string", "null"]}},
       "examples": [{"query_id": "ax_1"}]
+    },
+    "CompanionAim": {
+      "x-events": ["companion.aim"], "x-direction": "brain-to-client", "x-swift": "CompanionAim",
+      "description": "Moves the on-screen companion to a table element, or lets it go with {}. Never moves the pointer.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "table": {"type": "string"},
+        "n": {"type": "integer", "minimum": 1}
+      },
+      "oneOf": [
+        {"required": ["table", "n"]},
+        {"not": {"anyOf": [{"required": ["table"]}, {"required": ["n"]}]}}
+      ],
+      "examples": [{"table": "t3", "n": 12}, {}]
     }
   }
 }

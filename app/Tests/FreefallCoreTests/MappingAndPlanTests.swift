@@ -73,6 +73,21 @@ import Testing
         #expect(held.isEmpty)
     }
 
+    @Test func dragPausesAfterTheFirstPixelsAndRestsOverTheTarget() throws {
+        var held = HeldState()
+        let m = Mapping(shotW: 400, shotH: 100, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 400, heightPt: 100, scale: 1))
+        func plan(_ x2: Int) throws -> [OSEvent] { try EventPlanner.plan(.drag(x1: 0, y1: 50, x2: x2, y2: 50), mapping: m, held: &held) }
+        let long = try plan(300)
+        #expect(long[3].kind == .mouseDrag && long[3].x == m.toGlobal(4, 50).x && long[4].describe == "sleep(80ms)")
+        #expect(long.dropLast().last?.describe == "sleep(150ms)" && long.last?.kind == .mouseUp && long.last?.x == m.toGlobal(300, 50).x)
+        #expect(long.filter { $0.kind == .mouseDrag }.count == EventPlanner.dragSteps + 1)
+        let short = try plan(6)  // under 10 points: no first-pixels pause
+        #expect(short.filter { $0.ms == 80 }.isEmpty && short.filter { $0.kind == .mouseDrag }.count == EventPlanner.dragSteps)
+        #expect(short.dropLast().last?.describe == "sleep(150ms)")
+        let xs = try plan(20).filter { $0.kind == .mouseDrag }.compactMap(\.x)
+        #expect(xs == xs.sorted())  // a short drag never steps back after its first pixels
+    }
+
     @Test func typeChunksAt20UTF16Units() throws {
         var held = HeldState()
         let text = String(repeating: "a", count: 45)
@@ -81,6 +96,19 @@ import Testing
         // emoji are 2 UTF-16 units and must not be split
         let e = try EventPlanner.plan(.type(text: String(repeating: "\u{1F600}", count: 11)), mapping: nil, held: &held)
         #expect(e.map { $0.text?.utf16.count ?? 0 } == [20, 2])
+    }
+
+    @Test func theMacTypesTheTextTheGuardJudged() throws {
+        var held = HeldState()
+        func typed(_ s: String) throws -> String { try EventPlanner.plan(.type(text: s), mapping: nil, held: &held).compactMap(\.text).joined() }
+        #expect(try typed("a\u{3}b\u{1B}c\u{F701}d\u{7F}e\u{86}") == "abcde")  // keys no one types
+        #expect(try typed("a\r\nb\u{B}c\u{85}d\u{2028}e\rf") == "a\nb\nc\nd\ne\nf")  // every line break is one "\n"
+        let whole = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} e\u{301}\tx"  // joined emoji, a separate accent mark, a tab
+        let evs = try EventPlanner.plan(.type(text: whole), mapping: nil, held: &held).compactMap(\.text)
+        #expect(evs.joined() == whole && evs.allSatisfy { !$0.hasPrefix("\u{200D}") && !$0.hasPrefix("\u{301}") })
+        #expect(try typed(String(repeating: "x", count: 5000)).count == 5000)
+        let chat = try EventPlanner.planChatType("a\r\nb", held: &held)  // one shift+return, not two
+        #expect(chat.map(\.describe).filter { $0.contains("return") }.count == 2 && chat.compactMap(\.text) == ["a", "b"])
     }
 
     @Test func scrollDirection() throws {

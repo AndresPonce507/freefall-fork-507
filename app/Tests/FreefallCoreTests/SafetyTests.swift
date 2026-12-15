@@ -89,4 +89,40 @@ import Testing
         h.record(seq: 4, ts: 2.5, changedRect: nil)  // unknown region still counts
         #expect(h.isStale(seq: 1, now: 3.0, point: (100, 100)))
     }
+
+    @Test func aClickFarFromEveryChangedBoxIsNotStaleEvenInsideTheUnionBox() {
+        var h = FrameHistory(staleMs: 1500)
+        h.record(seq: 1, ts: 0.0, changedRect: nil)
+        h.record(seq: 2, ts: 1.0, changedRect: [0, 0, 1000, 800], changedRects: [[0, 0, 40, 40], [900, 700, 40, 40]])
+        #expect(!h.isStale(seq: 1, now: 1.1, point: (500, 400)))
+    }
+
+    @Test func aClickTouchingOneChangedBoxIsStale() {
+        var h = FrameHistory(staleMs: 1500)
+        h.record(seq: 1, ts: 0.0, changedRect: nil)
+        h.record(seq: 2, ts: 1.0, changedRect: [0, 0, 1000, 800], changedRects: [[0, 0, 40, 40], [900, 700, 40, 40]])
+        #expect(h.isStale(seq: 1, now: 1.1, point: (920, 720)))
+    }
+
+    @Test func aFrameWithoutBoxesUsesTheUnionBoxRule() {
+        var h = FrameHistory(staleMs: 1500)
+        h.record(seq: 1, ts: 0.0, changedRect: nil)
+        h.record(seq: 2, ts: 1.0, changedRect: [0, 0, 1000, 800], changedRects: [[0, 0, 40, 40]])
+        h.record(seq: 3, ts: 1.5, changedRect: [400, 300, 200, 200])
+        #expect(h.isStale(seq: 1, now: 2.0, point: (500, 400)))
+    }
+
+    @Test func aFrameOlderThanEverythingKeptIsStaleAndOneNotRecordedYetIsAllowed() {
+        var h = FrameHistory(staleMs: 1500, capacity: 2)
+        for i in 1...3 { h.record(seq: UInt32(i), ts: Double(i), changedRect: [], changedRects: []) }
+        #expect(h.isStale(seq: 1, now: 3.0, point: (10, 10)))
+        #expect(!h.isStale(seq: 9, now: 3.0, point: (10, 10)))
+    }
+
+    @Test func anEmptyBoxListNextToAChangedRectCountsAsChanged() {
+        var h = FrameHistory(staleMs: 1500)
+        h.record(seq: 1, ts: 0.0, changedRect: nil)
+        h.record(seq: 2, ts: 1.0, changedRect: [0, 0, 1000, 800], changedRects: [])
+        #expect(h.isStale(seq: 1, now: 1.1, point: (500, 400)))
+    }
 }

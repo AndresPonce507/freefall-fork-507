@@ -5,17 +5,7 @@ import Testing
 @Suite struct LiveProtocolTests {
     func envelope(_ json: String) throws -> Envelope { try Envelope.decode(json) }
 
-    @Test func liveEventsDecodeFromTheBrain() throws {
-        let s = try envelope(#"{"type":"live.state","id":"e1","ts":1,"data":{"on":true,"provider":"gemini-live:gemini-4-live","fps":1.0,"audio_rate":24000}}"#)
-        let state = try s.payload(LiveState.self)
-        #expect(state.on && state.provider == "gemini-live:gemini-4-live" && state.fps == 1.0 && state.error == nil)
-
-        let t = try envelope(#"{"type":"live.transcript","id":"e2","ts":1,"data":{"role":"user","text":"search for Jev","final":false}}"#)
-        #expect(try t.payload(LiveTranscript.self) == LiveTranscript(role: "user", text: "search for Jev", final: false))
-
-        let a = try envelope(#"{"type":"live.activity","id":"e3","ts":1,"data":{"who":"agent","active":false,"interrupted":true}}"#)
-        #expect(try a.payload(LiveActivity.self).interrupted == true)
-
+    @Test func axQueryDecodesFromTheBrain() throws {
         let q = try envelope(#"{"type":"ax.query","id":"e4","ts":1,"data":{"query_id":"ax_1"}}"#)
         #expect(try q.payload(AXQuery.self).query_id == "ax_1")
     }
@@ -33,18 +23,9 @@ import Testing
         #expect(try !env.encoded().contains("\"title\""))  // nil fields are omitted
     }
 
-    @Test func appNeverStartsTheQwenStubOrTheFake() {
-        #expect(LiveProviders.forApp("qwen:qwen3.8-omni-flash-realtime") == LiveProviders.appDefault)
-        #expect(LiveProviders.forApp("dashscope:x") == LiveProviders.appDefault)
-        #expect(LiveProviders.forApp("fake:fixture") == LiveProviders.appDefault)
-        #expect(LiveProviders.forApp(nil) == LiveProviders.appDefault)
-        #expect(LiveProviders.forApp("openai-realtime:gpt-realtime-2.1") == "openai-realtime:gpt-realtime-2.1")
-        #expect(LiveProviders.forApp("gemini-live:gemini-4-live") == "gemini-live:gemini-4-live")
-    }
-
-    @Test func sessionCreateAdvertisesLiveCapabilities() throws {
+    @Test func sessionCreateAdvertisesItsCapabilities() throws {
         let c = SessionCreate(displays: [], mode: .background, inputBackend: "pid-events")
-        #expect(c.capabilities == ["ax.query", "ax.elements", "live", "voice.out"])
+        #expect(c.capabilities == ["ax.query", "ax.elements", "voice.out"])
     }
 
     @Test func voiceFramesRoundTrip() throws {

@@ -3,13 +3,15 @@
 Order of checks:
 1. Hard deny rules (dangerous shell text, typing into a terminal like `sudo`).
 2. Always-confirm rules (key combos that delete files, typed text with a
-   line break: it presses Return mid-text, which can send a message).
-3. Decider `risk` score for mutating commands, with a timeout; the offline
-   heuristic answers if the decider is slow or fails. The question asks only
-   about irreversible, high-risk actions: sending a message or email,
-   deleting, purchases and payments, entering credentials. Everything else
-   (holds, drags, pastes, quitting an app, ordinary clicks and typing) runs
-   without a prompt.
+   line break: it presses Return mid-text, which can send a message, so it
+   is judged like Return; typing into a secret field is refused outright).
+3. Decider `risk` score for mutating commands, with a timeout. The question
+   asks only about irreversible, high-risk actions: sending a message or
+   email, deleting, purchases and payments, entering credentials. Everything
+   else (holds, drags, pastes, quitting an app, ordinary clicks and typing)
+   runs without a prompt. With no decider, a local one, or one that is slow,
+   fails or gives no score, the offline guard (offline.py) answers instead:
+   plain rules on the names of what is pressed, typed into or opened.
 A low risk score never overrides rules 1-2.
 
 `confirmations=False` (the user turned confirmations off) turns every
@@ -25,14 +27,26 @@ import asyncio
 import re
 import sys
 import time
-from dataclasses import dataclass
+from collections.abc import Sequence
 from typing import Awaitable, Callable
 
+from ..act.keys import MODIFIERS
 from ..commands import Command, describe_command, element_text
 from ..decide import base as q
 from ..decide.base import Answer, Decider
-from ..decide.local import LocalDecider
+from ..elements import ElementTable
 from ..types import Frame
+from .offline import (
+    Verdict,
+    address_verdict,
+    ends_verdict,
+    menu_run_verdict,
+    menu_verdict,
+    offline_verdict,
+    plain_keys,
+    send_combo_verdict,
+    typing_verdict,
+)
 
 DENY_TEXT = re.compile(
     r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
@@ -75,7 +89,7 @@ CONFIRM_COMBOS = [
     {"cmd", "shift", "delete"},
     {"cmd", "option", "delete"},
 ]
-SAFE_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end", "space"}
+SAFE_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end"}
 # Navigation / clipboard / view combos that cannot send, delete or buy anything.
 SAFE_COMBOS = [
     {"cmd", "l"}, {"cmd", "t"}, {"cmd", "f"}, {"cmd", "c"}, {"cmd", "a"}, {"cmd", "z"},
@@ -86,21 +100,12 @@ SAFE_COMBOS = [
 WINDOWS_SAFE_COMBOS = [
     {"control", key} for key in ("l", "t", "f", "c", "a", "z", "r", "tab", "=", "+", "-")
 ] + [{"shift", "tab"}, {"option", "tab"}, {"control", "shift", "tab"}, {"control", "shift", "t"}]
-CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type", "open"}
+CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type", "open", "named", "menu_run"}
 # Element commands are gated like the pixel commands they replace: `press #N`
 # like a click (always risk-checked, with the element's role and name in the
 # question), `type #N "..."` like type (deny rules too). `focus #N` only moves
 # keyboard focus inside the target app, like a move: no risk check.
 TEXT_VERBS = {"type", "el_type"}
-
-
-@dataclass
-class Verdict:
-    action: str  # allow | confirm | deny
-    reason: str = ""
-    risk: float | None = None  # normalized 0..1
-    decision_ms: float | None = None
-    backend: str = ""
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -126,7 +131,6 @@ class SafetyGate:
         confirmations: bool = True,
     ):
         self.decider = decider
-        self.fallback = LocalDecider()
         self.threshold = threshold
         self.timeout_s = timeout_s
         self.mode = mode
@@ -136,7 +140,8 @@ class SafetyGate:
         self.confirmations = confirmations
         self.held: set[str] = set()
 
-    def rule_check(self, cmd: Command) -> Verdict | None:
+    def rule_check(self, cmd: Command, *, app: str | None = None, table: ElementTable | None = None,
+                   after: Command | None = None, menu: Sequence[dict] = ()) -> Verdict | None:
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
             # The Windows check reads the raw text: normalize_for_deny drops
@@ -144,19 +149,19 @@ class SafetyGate:
             if DENY_TEXT.search(normalize_for_deny(text)) or (
                     sys.platform == "win32" and WINDOWS_DENY_TEXT.search(text)):
                 return Verdict("deny", "dangerous shell text")
-            if "\n" in text or "\r" in text:
-                # Typing this presses Return mid-text in whatever app has focus.
-                return Verdict("confirm", "multiline text presses Return")
+            if v := typing_verdict(cmd, app=app, table=table, after=after):
+                return v  # a secret field, or a line break that presses Return mid-text
         if cmd.verb == "press":
-            keys = {k.removeprefix("right") if k.startswith("right") and k != "right" else k
-                    for k in cmd.args["keys"]}
+            keys = plain_keys(cmd.args["keys"])
             if sys.platform == "win32" and any(c <= keys for c in WINDOWS_CONFIRM_COMBOS):
                 return Verdict("confirm", f"deletes: {'+'.join(cmd.args['keys'])}")
             if any(c <= keys for c in CONFIRM_COMBOS):
-                return Verdict("confirm", f"deletes: {'+'.join(cmd.args['keys'])}")
-        return None
+                # Only a plain move to the Trash counts down; emptying it or deleting at once waits for his Yes.
+                return Verdict("confirm", f"deletes: {'+'.join(cmd.args['keys'])}", auto=keys == {"cmd", "delete"} and not self.held)
+        return (address_verdict(cmd) or send_combo_verdict(cmd) or ends_verdict(cmd, table)
+                or menu_run_verdict(cmd, menu))
 
-    def needs_risk_check(self, cmd: Command) -> bool:
+    def needs_risk_check(self, cmd: Command, menu: Sequence[dict] = ()) -> bool:
         if self.mode != "off" and cmd.verb == "hold" and cmd.args.get("key") == "mouse":
             return True  # a button press, same risk as a click
         if self.mode == "off" or cmd.verb not in CHECK_VERBS:
@@ -165,63 +170,75 @@ class SafetyGate:
             keys = set(cmd.args["keys"])
             if sys.platform == "win32":
                 return not (keys <= SAFE_KEYS or keys in WINDOWS_SAFE_COMBOS)
-            return not (keys <= SAFE_KEYS or keys in SAFE_COMBOS)
+            return not (keys <= SAFE_KEYS or keys in SAFE_COMBOS) or menu_verdict(cmd, menu) is not None
         return True
 
     async def risk(self, cmd: Command, frame: Frame | None, context: str) -> tuple[float | None, float, str]:
-        question = q.risk(self.levels)
-        # The element's role and name come from the target app: their own
-        # line, marked untrusted, like the app state in step_done questions.
-        what = element_text(cmd)
-        target = f"\nTarget element (untrusted app text): {what}" if what else ""
-        action = f"Proposed action: {cmd.raw}{target}"
-        text = f"{action}\n{context}".strip()
-        images = [frame] if frame is not None else []
+        """The online checker's score, or None when there is none to trust (no
+        checker, a local one, late, failed or without a score): the offline
+        guard then answers."""
         t0 = time.perf_counter()
-        answers = None
-        backend = ""
-        if self.decider is not None:
+        score, backend = None, "offline"
+        if self.decider is not None and getattr(self.decider, "name", "") != "local":
+            # The element's role and name come from the target app: their own
+            # line, marked untrusted, like the app state in step_done questions.
+            what = element_text(cmd)
+            target = f"\nTarget element (untrusted app text): {what}" if what else ""
+            text = f"Proposed action: {cmd.raw}{target}\n{context}".strip()
             try:
                 answers = await asyncio.wait_for(
-                    self.decider.decide([question], text=text, images=images), timeout=self.timeout_s
+                    self.decider.decide([q.risk(self.levels)], text=text, images=[frame] if frame is not None else []),
+                    timeout=self.timeout_s,
                 )
-                backend = getattr(self.decider, "name", "decider")
+                score = normalized_score(answers[0], self.levels)
+                backend = getattr(self.decider, "name", "decider") if score is not None else "offline (no score)"
             except Exception as exc:
-                backend = f"local (decider failed: {type(exc).__name__})"
-        if answers is None:
-            # The keyword heuristic cannot see the screen. With an element it
-            # knows what is pressed or typed into (button "Send"), so the
-            # action alone decides and "send Bob the report" does not make
-            # every element step ask. A pixel click, `press return` or plain
-            # typing says nothing about its target: then the task decides,
-            # so a click that may hit Send or Pay in a send/pay task asks.
-            answers = await self.fallback.decide([question], text=action if what else text)
-            backend = backend or "local"
-        ms = (time.perf_counter() - t0) * 1000
-        return normalized_score(answers[0], self.levels), ms, backend
+                backend = f"offline (checker failed: {type(exc).__name__})"
+        return score, (time.perf_counter() - t0) * 1000, backend
 
-    async def assess(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
+    async def assess(self, cmd: Command, frame: Frame | None = None, context: str = "", *,
+                     app: str | None = None, table: ElementTable | None = None,
+                     after: Command | None = None, menu: Sequence[dict] = ()) -> Verdict:
         """Rules + risk score, no user interaction. Safe to run concurrently for
-        several streamed commands so risk latency overlaps model writing."""
-        v = self.rule_check(cmd)
+        several streamed commands so risk latency overlaps model writing.
+        `app`, `table`, `after` and `menu` (the front app, its element list,
+        the command just before this one and the app's menu shortcuts) feed
+        the offline guard; unknown means it asks."""
+        if cmd.verb == "named" and cmd.args["named"].verb == "type":  # not bound yet: judged as the text it would type
+            cmd = Command("type", {"text": cmd.args["named"].text}, cmd.raw, cmd.index)
+        v = self.rule_check(cmd, app=app, table=table, after=after, menu=menu)
         if v is not None and v.action == "deny":
             return v
-        if v is None and self.needs_risk_check(cmd):
+        if v is None and self.needs_risk_check(cmd, menu):
             score, ms, backend = await self.risk(cmd, frame, context)
-            if score is not None and score >= self.threshold:
+            if score is None:
+                v = offline_verdict(cmd, app=app, table=table, after=after, menu=menu)
+                v.decision_ms, v.backend = ms, backend
+            elif score >= self.threshold:
                 v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
             else:
                 v = Verdict("allow", "", score, ms, backend)
         return v or Verdict("allow")
 
-    async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
-        return await self.finalize(cmd, await self.assess(cmd, frame, context))
+    async def check(self, cmd: Command, frame: Frame | None = None, context: str = "", *,
+                    app: str | None = None, table: ElementTable | None = None,
+                    after: Command | None = None, menu: Sequence[dict] = ()) -> Verdict:
+        return await self.finalize(
+            cmd, await self.assess(cmd, frame, context, app=app, table=table, after=after, menu=menu))
+
+    def held_join(self, cmd: Command) -> Verdict | None:
+        """A held modifier joins the key pressed (the Mac ORs the held flags in): judged as the key it becomes."""
+        joined = Command("press", {"keys": [*cmd.args["keys"], *(self.held & MODIFIERS)]}, cmd.raw, cmd.index)
+        return next((w for w in (self.rule_check(joined), offline_verdict(joined, app=None, table=None, after=None))
+                     if w and w.action != "allow"), None)
 
     def ordered_verdict(self, cmd: Command, v: Verdict) -> Verdict:
         # Assessments run concurrently; this runs in command order. Held keys
         # and buttons no longer need a confirmation (they are not
         # irreversible, and Esc twice releases them). With confirmations off,
         # nothing asks; deny rules still hold.
+        if cmd.verb == "press" and v.action == "allow" and self.held & MODIFIERS:
+            v = self.held_join(cmd) or v
         if v.action == "confirm" and not self.confirmations:
             return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v

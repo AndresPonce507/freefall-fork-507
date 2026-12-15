@@ -1,0 +1,10 @@
+# Only the complexity bar; scripts/complexity.mjs compares each finding to scripts/complexity.json.
+only_rules:
+  - cyclomatic_complexity
+cyclomatic_complexity:
+  warning: 10
+  error: 10
+  ignores_case_statements: false
+included:
+  - Sources
+  - Tests

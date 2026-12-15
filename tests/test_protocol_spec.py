@@ -5,7 +5,7 @@ the Python brain and the Swift client. No sockets, no models, no OS input.
 - the brain receives exactly the client-to-brain events and emits exactly the
   brain-to-client events, with keyword fields the spec knows;
 - every text frame a fake dry-run session emits validates;
-- Protocol.swift declares the same events, and its Codable fields agree with
+- Protocol*.swift declares the same events, and its Codable fields agree with
   the spec (names, JSON types, and what may be missing or null).
 """
 
@@ -23,7 +23,7 @@ from PIL import Image
 
 import freefall
 from freefall.config import Config
-from freefall.server import session as session_mod
+from freefall.server.handlers import HANDLERS
 from freefall.server.session import HEADER, MODES, Session
 
 SPEC_NAME = "protocol/freefall-protocol.v1.json"
@@ -97,6 +97,10 @@ def test_envelope_enum_and_dispatch_cover_every_event_once():
     assert routed == {**c2b, **b2c}
 
 
+def test_protocol_has_no_live_events():
+    assert not any(n.startswith("live.") for n in {*events(C2B), *events(B2C)}) and "live" not in SPEC["x-capabilities"]
+
+
 def test_bad_frames_are_rejected():
     assert errors(envelope("session.create", {"mode": "turbo", "modes": []}))
     assert errors(envelope("computer.commands", {"cmds": [{"line": "click 1 2"}]}))  # no cmd_id
@@ -114,19 +118,41 @@ def test_media_header_and_modes_match_the_brain():
     assert SPEC["x-default-mode"] == "dry-run"
 
 
+def test_new_messages_validate_and_malformed_ones_do_not():
+    ax_frame = {"table": "t1", "frame_seq": 1, "frame": [10, 10], "app": "Notes", "bundle": "com.apple.Notes"}
+    good = [
+        ("input.speech", {"utterance": "u_12", "text": "reply to this email", "final": False, "pointer": {"x": 1, "y": 2}}),
+        ("ax.menu", {"app": "Notes", "bundle": "com.apple.Notes",
+                     "items": [{"path": ["File", "New Note"], "keys": "cmd+n", "enabled": True}] * 400}),
+        ("companion.aim", {"table": "t3", "n": 12}),
+        ("companion.aim", {}),
+        ("ax.elements", {**ax_frame, "elements": [{"role": "button", "x": 0, "y": 0, "w": 1, "h": 1, "focused": True}]}),
+        ("session.create", {"mode": "dry-run", "modes": ["dry-run"], "nonce": "9f2c"}),
+        ("session.created", {"session": "s_1", "brain": "freefall/0.2", "proof": "0" * 64, "password_apps": ["1password"]}),
+    ]
+    bad = [
+        ("input.speech", {"utterance": "u_12", "final": False}),  # text is required
+        ("input.speech", {"utterance": "u_12", "text": "hi", "final": False, "pointer": {"x": 1}}),
+        ("ax.menu", {"app": "Notes", "items": [{"path": ["File"], "enabled": True}] * 401}),
+        ("companion.aim", {"table": "t3"}),  # a table needs its n
+        ("ax.elements", {**ax_frame, "elements": [{"role": "button", "x": 0, "y": 0, "w": 1, "h": 1, "focused": False}]}),
+        ("session.create", {"mode": "dry-run", "modes": ["dry-run"], "nonce": ""}),
+        ("session.created", {"session": "s_1", "brain": "freefall/0.2", "proof": "not hex"}),
+        ("session.created", {"session": "s_1", "brain": "freefall/0.2", "password_apps": "1password"}),
+    ]
+    for kind, data in good:
+        assert not errors(envelope(kind, data)), (kind, errors(envelope(kind, data)))
+    for kind, data in bad:
+        assert errors(envelope(kind, data)), (kind, data)
+
+
 # ------------------------------------------------------------------ Python brain (static)
 def _const(node):
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
 def received_by_brain() -> set[str]:
-    tree = ast.parse(Path(session_mod.__file__).read_text(encoding="utf-8"))
-    got: set[str] = set()
-    for fn in ast.walk(tree):
-        if isinstance(fn, ast.AsyncFunctionDef) and fn.name == "receive":
-            for node in ast.walk(fn):
-                if isinstance(node, ast.MatchValue) and _const(node.value):
-                    got.add(node.value.value)
+    got: set[str] = set(HANDLERS)
     hub = ast.parse((PKG / "server" / "__init__.py").read_text(encoding="utf-8"))
     for node in ast.walk(hub):
         if isinstance(node, ast.Compare) and any(_const(c) == "session.create" for c in node.comparators):
@@ -155,13 +181,18 @@ def emitted_by_brain() -> dict[str, list[tuple[str, set[str] | None]]]:
     return out
 
 
+# Pending events: wired in wave 2 (server/session.py). Remove a name in the change that wires it.
+C2B_NOT_WIRED: set[str] = set()
+B2C_NOT_WIRED = {"companion.aim"}
+
+
 def test_brain_receives_exactly_the_client_events():
-    assert received_by_brain() == set(events(C2B))
+    assert received_by_brain() == set(events(C2B)) - C2B_NOT_WIRED
 
 
 def test_brain_emits_exactly_the_brain_events_with_known_fields():
     emitted = emitted_by_brain()
-    assert set(emitted) == set(events(B2C))
+    assert set(emitted) == set(events(B2C)) - B2C_NOT_WIRED
     for kind, sites in emitted.items():
         schema = DEFS[events(B2C)[kind]]
         props, required = set(schema["properties"]), set(schema.get("required", []))
@@ -218,6 +249,14 @@ async def drive(s: Session, ws: FakeWS, sent: list, done) -> None:
                 return
 
 
+def test_frame_meta_takes_up_to_four_changed_boxes_and_they_stay_optional():
+    meta = dict(seq=1, width=100, height=50, changed_rect=[0, 0, 100, 50])
+    assert not errors(envelope("media.frame.meta", meta))
+    assert not errors(envelope("media.frame.meta", dict(meta, changed_rects=[[0, 0, 5, 5], [90, 40, 10, 10]])))
+    assert errors(envelope("media.frame.meta", dict(meta, changed_rects=[[0, 0, 5, 5]] * 5)))
+    assert errors(envelope("media.frame.meta", dict(meta, changed_rects=[[0, 0, 5]])))
+
+
 def test_every_frame_of_a_fake_dry_run_session_validates():
     async def run():
         ws = FakeWS()
@@ -255,9 +294,10 @@ def test_every_frame_of_a_fake_dry_run_session_validates():
 
 # ------------------------------------------------------------------ Swift client (static)
 def swift_source() -> str:
-    for rel in ("app/Sources/FreefallCore/Protocol.swift", "clients/macos/Sources/FreefallCore/Protocol.swift"):
-        if (ROOT / rel).is_file():
-            return (ROOT / rel).read_text(encoding="utf-8")
+    for rel in ("app/Sources/FreefallCore", "clients/macos/Sources/FreefallCore"):
+        files = sorted((ROOT / rel).glob("Protocol*.swift"))
+        if files:
+            return "\n".join(f.read_text(encoding="utf-8") for f in files)
     pytest.skip("Swift client not in this checkout")
 
 
@@ -349,7 +389,7 @@ def test_swift_codable_fields_agree_with_the_spec():
     mapped = {d["x-swift"]: (n, d) for n, d in DEFS.items() if "x-swift" in d}
     assert len(mapped) >= 25
     for swift_name, (def_name, schema) in mapped.items():
-        assert swift_name in structs, f"{swift_name} ({def_name}) missing from Protocol.swift"
+        assert swift_name in structs, f"{swift_name} ({def_name}) missing from Protocol*.swift"
         fields = structs[swift_name]
         props, required = schema["properties"], set(schema.get("required", []))
         for field, (typ, optional) in fields.items():

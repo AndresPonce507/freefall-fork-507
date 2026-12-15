@@ -4,16 +4,14 @@ A provider streams plain text. The brain parses complete command lines out of
 that text while the model is still writing, so adapters must yield text
 deltas as soon as they arrive and never buffer the whole reply.
 
-Adapter conventions (all providers, including the OpenAI ones):
+Adapter conventions:
 
-- Module exposes `create(model: str, config) -> Provider`. `config` is an
-  `freefall.config.Config`; use `config.api_key(vendor)` and
-  `config.base_url(vendor)` instead of reading env vars directly.
+- Module exposes `create(model: str, config) -> Provider`. `config` is a
+  `freefall.config.Config`.
 - Set `self.timing` (a `StreamTiming`) at the start of every `stream()` call so
   the brain can split transport time from inference time. Optional: the brain
   falls back to first-token time if it is missing.
-- Use httpx directly. No vendor SDKs.
-- Never log or raise with the API key in the message.
+- Never log or raise with a key or token in the message.
 """
 from __future__ import annotations
 
@@ -69,7 +67,7 @@ class StreamTiming:
 
 @runtime_checkable
 class Provider(Protocol):
-    name: str  # "openai:gpt-6.1-terra"
+    name: str  # "claude-plan:claude-sonnet-5-5"
     supports_images: bool
     supports_audio_in: bool
 

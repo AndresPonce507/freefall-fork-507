@@ -76,6 +76,9 @@ public struct HeldState: Equatable, Sendable {
 
 public enum EventPlanner {
     public static let scrollPxPerLine = 40
+    public static let dragStartPx = 4.0
+    public static let dragSteps = 14
+    public static let dragRestMs = 150
     public static let typeChunk = 20  // CGEventKeyboardSetUnicodeString takes up to 20 UTF-16 units
 
     public enum PlanError: Error, Equatable { case noMapping }
@@ -107,13 +110,17 @@ public enum EventPlanner {
             let (ax, ay) = try g(x1, y1)
             let (bx, by) = try g(x2, y2)
             var evs = [OSEvent(.mouseMove, x: ax, y: ay, flags: f), OSEvent(.mouseDown, x: ax, y: ay, flags: f), OSEvent(.sleep, ms: 50)]
-            let steps = 8
-            for i in 1...steps {
-                let t = Double(i) / Double(steps)
+            // Web pages start a drag only after a few pixels and a beat; a drag under 10 points has no room for it.
+            let dist = hypot(bx - ax, by - ay)
+            let t0 = dist >= 10 ? dragStartPx / dist : 0
+            if t0 > 0 { evs += [OSEvent(.mouseDrag, x: ax + (bx - ax) * t0, y: ay + (by - ay) * t0, flags: f), OSEvent(.sleep, ms: 80)] }
+            for i in 1...dragSteps {
+                let t = max(t0, Double(i) / Double(dragSteps))  // never back past the first pixels
                 evs.append(OSEvent(.mouseDrag, x: ax + (bx - ax) * t, y: ay + (by - ay) * t, flags: f))
-                evs.append(OSEvent(.sleep, ms: 12))
+                evs.append(OSEvent(.sleep, ms: 10))
             }
-            evs.append(OSEvent(.mouseUp, x: bx, y: by, flags: f))
+            // Rest over the target so the page can mark it as the drop place.
+            evs += [OSEvent(.sleep, ms: dragRestMs), OSEvent(.mouseUp, x: bx, y: by, flags: f)]
             return evs
         case .scroll(let x, let y, let dx, let dy):
             let (gx, gy) = try g(x, y)
@@ -127,7 +134,7 @@ public enum EventPlanner {
             var evs: [OSEvent] = []
             var chunk = ""
             var units = 0
-            for ch in text {
+            for ch in typed(text) {
                 let u = ch.utf16.count
                 if units + u > typeChunk {
                     evs.append(OSEvent(.unicode, flags: f, text: chunk))
@@ -181,11 +188,38 @@ public enum EventPlanner {
             return []
         case .pressElement, .typeElement, .focusElement:
             return []  // acted on through accessibility, not planned as OS events
-        case .open:
-            return []  // done through NSWorkspace, not OS input events
+        case .open, .findFile, .menuRun:
+            return []  // done through NSWorkspace, Spotlight and accessibility, not OS input events
         case .pointAt, .pointElement, .circle, .arrow, .highlight, .clearInk:
             return []  // drawn on the overlay only: never an OS event
         }
+    }
+
+    /// What no one types: control characters, the keys of the private-use block (arrows, function keys) and the other key characters.
+    static let silent = CharacterSet(charactersIn: "\u{0}"..."\u{8}").union(CharacterSet(charactersIn: "\u{E}"..."\u{1F}"))
+        .union(CharacterSet(charactersIn: "\u{7F}"..."\u{84}")).union(CharacterSet(charactersIn: "\u{86}"..."\u{9F}"))
+        .union(CharacterSet(charactersIn: "\u{F700}"..."\u{F8FF}"))
+
+    /// The text the Mac types: what no one types is dropped and every kind of line break is one "\n" (a "\r\n" is one).
+    static func typed(_ text: String) -> String {
+        var out = String.UnicodeScalarView()
+        var afterCR = false
+        for s in text.unicodeScalars {
+            defer { afterCR = s == "\r" }
+            if s == "\n" && afterCR { continue }
+            if CharacterSet.newlines.contains(s) { out.append("\n") } else if !silent.contains(s) { out.append(s) }
+        }
+        return String(out)
+    }
+
+    /// `type` for a chat app: a bare Return there sends the message, so each newline is shift+return.
+    public static func planChatType(_ text: String, held: inout HeldState) throws -> [OSEvent] {
+        var evs: [OSEvent] = []
+        for (i, line) in typed(text).components(separatedBy: "\n").enumerated() {
+            if i > 0 { evs += try plan(.press(keys: ["shift", "return"]), mapping: nil, held: &held) }
+            if !line.isEmpty { evs += try plan(.type(text: line), mapping: nil, held: &held) }
+        }
+        return evs
     }
 
     /// Release everything held: mouse button first, then keys in reverse press order.

@@ -171,12 +171,14 @@ public enum PointerTolerance: String, CaseIterable, Codable, Sendable {
 }
 
 /// Stale-target check (PROTOCOL.md "Ordering and freshness"): drop a command
-/// whose frame is older than `staleMs` when the screen changed since.
+/// when the screen changed around its target since its frame, at any age; a
+/// command with no target is dropped only once its frame is older than `staleMs`.
 public struct FrameHistory: Sendable {
     public struct Entry: Equatable, Sendable {
         public var seq: UInt32
         public var ts: Double
         public var changedRect: [Int]?
+        public var changedRects: [[Int]]?
     }
 
     public var staleMs: Double
@@ -188,8 +190,8 @@ public struct FrameHistory: Sendable {
         self.capacity = capacity
     }
 
-    public mutating func record(seq: UInt32, ts: Double, changedRect: [Int]?) {
-        entries.append(Entry(seq: seq, ts: ts, changedRect: changedRect))
+    public mutating func record(seq: UInt32, ts: Double, changedRect: [Int]?, changedRects: [[Int]]? = nil) {
+        entries.append(Entry(seq: seq, ts: ts, changedRect: changedRect, changedRects: changedRects))
         if entries.count > capacity { entries.removeFirst(entries.count - capacity) }
     }
 
@@ -197,20 +199,35 @@ public struct FrameHistory: Sendable {
 
     /// True when the command written against `seq` should be dropped. `point`
     /// is the command's target in frame pixels; when given, only changes that
-    /// touch a small box around it count.
+    /// touch a small box around it count, however young the frame.
     public func isStale(seq: UInt32?, now: Double, point: (x: Int, y: Int)? = nil, radius: Int = 48) -> Bool {
-        guard let seq, let base = entries.first(where: { $0.seq == seq }) else { return false }
-        guard (now - base.ts) * 1000 > staleMs else { return false }
+        guard let seq else { return false }
+        // A frame that dropped out of the history cannot be checked: refuse. One not recorded yet (newer) is kept.
+        guard let base = entries.first(where: { $0.seq == seq }) else { return entries.first.map { seq < $0.seq } ?? false }
+        guard point != nil || (now - base.ts) * 1000 > staleMs else { return false }
         let later = entries.filter { $0.seq > seq }
         guard !later.isEmpty else { return false }
         guard let p = point else { return true }
         for e in later {
-            guard let r = e.changedRect else { return true }  // unknown region: assume it changed
-            if r.isEmpty { continue }  // heartbeat: nothing changed since the previous frame
-            guard r.count == 4 else { return true }
-            let hit = p.x + radius >= r[0] && p.x - radius <= r[0] + r[2] && p.y + radius >= r[1] && p.y - radius <= r[1] + r[3]
-            if hit { return true }
+            guard let boxes = e.changedRects ?? e.changedRect.map({ $0.isEmpty ? [] : [$0] }) else { return true }  // unknown region: assume it changed
+            if boxes.isEmpty, let rect = e.changedRect, !rect.isEmpty { return true }  // no boxes beside a changed rect: assume it changed
+            // A box that is not [x, y, w, h] cannot be read: assume it reaches the target.
+            if boxes.contains(where: { $0.count != 4 || Self.reaches($0, p, radius) }) { return true }
         }
         return false
+    }
+
+    private static func reaches(_ r: [Int], _ p: (x: Int, y: Int), _ radius: Int) -> Bool {
+        p.x + radius >= r[0] && p.x - radius <= r[0] + r[2] && p.y + radius >= r[1] && p.y - radius <= r[1] + r[3]
+    }
+}
+
+/// The app an `open` just brought up and the app that was in front when it ran.
+public struct OpenedApp: Equatable, Sendable {
+    public var pid: Int32
+    public var frontAtOpen: Int32?
+    public init(pid: Int32, frontAtOpen: Int32?) {
+        self.pid = pid
+        self.frontAtOpen = frontAtOpen
     }
 }
