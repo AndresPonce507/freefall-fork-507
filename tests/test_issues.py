@@ -105,6 +105,22 @@ def test_his_own_stop_or_no_is_not_a_problem(tmp_path, capsys):
     assert listed(capsys) == []
 
 
+def test_a_countdown_that_can_never_be_seen_is_a_no_and_is_listed(tmp_path, capsys):
+    async def run():
+        async with client("background") as (ws, s):
+            s.telemetry = tele(tmp_path)
+            task(s.telemetry, TASK)
+            for extra in ({"reason": "not_shown"}, {}):  # the app could not show it; then his own No, from an app that sends no reason
+                work = asyncio.create_task(s.call("act", lines=[DELETE]))
+                q = await until(ws, "confirm.request")
+                await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False, **extra)
+                assert "denied" in (await work)[-1]
+
+    asyncio.run(run())
+    [p] = listed(capsys)
+    assert p["kind"] == "not_shown" and p["count"] == 1 and p["why"].startswith(f"{DELETE}: deletes")
+
+
 def test_typed_text_never_reaches_the_list(tmp_path, capsys):
     t = tele(tmp_path)
     task(t, "Task: Write the note\nFront app: Notes")

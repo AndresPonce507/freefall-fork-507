@@ -55,11 +55,37 @@ extension BuddyModel {
 extension BuddyModel {
     /// The screen is awake, nobody has locked it or switched users, and our window on it is showing. Unknown means no.
     static func screenAwakeAndUnlocked(_ display: CGDirectDisplayID) -> Bool {
-        guard CGDisplayIsAsleep(display) == 0, let session = CGSessionCopyCurrentDictionary() as? [String: Any],
-              session["CGSSessionScreenIsLocked"] as? Bool != true, session["kCGSSessionOnConsoleKey"] as? Bool == true
-        else { return false }
+        guard awakeAndUnlocked(display) else { return false }
         return (NSApp?.windows ?? []).contains {
             ($0 as? OverlayPanel).map { $0.displayID == display && $0.isVisible && $0.occlusionState.contains(.visible) } ?? false
+        }
+    }
+
+    /// The screen is awake and nobody has locked it or switched users.
+    static func awakeAndUnlocked(_ display: CGDirectDisplayID) -> Bool {
+        guard CGDisplayIsAsleep(display) == 0, let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return session["CGSSessionScreenIsLocked"] as? Bool != true && session["kCGSSessionOnConsoleKey"] as? Bool == true
+    }
+
+    var sightDisplay: CGDirectDisplayID { topSpot?.display ?? CGMainDisplayID() }
+
+    /// Our window is on the screen the pill is placed on.
+    var panelShows: Bool { topSpot.map { screenReady($0.display) } ?? false }
+
+    /// He can see this question: its window shows, and a countdown's pill was drawn after the countdown began.
+    func isSeen(_ c: Confirm) -> Bool { panelShows && (!c.auto || (c.laidOut && pillRect != nil)) }
+
+    /// A question or countdown whose window cannot show although the screen is awake and unlocked: at 0.2 s unhide the app
+    /// and order the panel front, at 1 s build the panels once more. It never touches the seconds he has seen.
+    func repairSight(dt: Double) {
+        guard confirm != nil, !panelShows, screenAwake(sightDisplay) else { dark = 0; repairs = 0; return }
+        dark += dt
+        if repairs < 1, dark >= 0.2 { repairs = 1; reshow(1) }
+        if repairs < 2, dark >= 1 {
+            repairs = 2
+            pillRect = nil  // the new panel reports where it drew, not the old frame
+            confirm?.laidOut = false
+            reshow(2)
         }
     }
 }

@@ -192,7 +192,7 @@ public final class ClientSession {
         connection.connect()
         overlay?.model.onStop = { [weak self] in self?.userStop() }
         overlay?.model.onConfirm = { [weak self] id, ok in
-            self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
+            self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok, reason: self?.overlay?.model.answerReason))
         }
         installCrashRelease()
     }

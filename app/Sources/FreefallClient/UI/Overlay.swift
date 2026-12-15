@@ -188,6 +188,7 @@ public final class OverlayController {
 
     public func show() {
         rebuild()
+        model.reshow = { [weak self] step in self?.repair(step) }
         if wakeLink == nil {
             // Any change to the model, a moved pointer or a new pill starts the step again.
             model.onWake = { [weak self] in self?.wake() }
@@ -210,6 +211,7 @@ public final class OverlayController {
         timer = nil
         wakeLink = nil
         model.onWake = nil
+        model.reshow = { _ in }
         moveMonitors.forEach { NSEvent.removeMonitor($0) }
         moveMonitors = []
         panels.forEach { $0.orderOut(nil) }
@@ -236,6 +238,12 @@ public final class OverlayController {
 
     /// Window numbers to exclude from capture by id (belt and braces).
     public var windowNumbers: [Int] { panels.map(\.windowNumber) }
+
+    /// Step 1 of a pill that will not show: unhide the app (never activating it) and order the panels front. Step 2: build them again.
+    func repair(_ step: Int) {
+        MainActor.assumeIsolated { if let app = NSApp { StartVisible.run(app) } }  // the model's timer runs on the main run loop
+        if step == 1 { panels.forEach { $0.orderFrontRegardless() } } else { rebuild() }
+    }
 
     func rebuild() {
         model.topSpot = nil  // placed again on the next step: its screen may be gone

@@ -79,7 +79,7 @@ async def on_computer_command_results(s, d, kind):
 async def on_confirm_reply(s, d, kind):
     # Confirms and commands wait in the same table: a reply carrying the running command's id must not resolve it as done.
     if d["confirm_id"] != getattr(s, "cmd_id", None):
-        s.resolve(d["confirm_id"], d["approved"] is True)
+        s.resolve(d["confirm_id"], d["approved"] is True or (d.get("reason") == "not_shown" and "not_shown"))  # a no, with why
 
 
 async def on_computer_input_nack(s, d, kind):

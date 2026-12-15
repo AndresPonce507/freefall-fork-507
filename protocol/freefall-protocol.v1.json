@@ -180,8 +180,9 @@
     "ConfirmReply": {
       "x-events": ["confirm.reply"], "x-direction": "client-to-brain", "x-swift": "ConfirmReply",
       "type": "object", "required": ["confirm_id", "approved"], "additionalProperties": false,
-      "properties": {"confirm_id": {"type": "string"}, "approved": {"type": "boolean"}},
-      "examples": [{"confirm_id": "0004", "approved": false}]
+      "properties": {"confirm_id": {"type": "string"}, "approved": {"type": "boolean"},
+                     "reason": {"enum": ["not_shown"], "description": "With approved false: the app could not show him the countdown (an older app sends none)."}},
+      "examples": [{"confirm_id": "0004", "approved": false}, {"confirm_id": "0005", "approved": false, "reason": "not_shown"}]
     },
     "ClientState": {
       "x-events": ["client.state"], "x-direction": "client-to-brain", "x-swift": "ClientState",

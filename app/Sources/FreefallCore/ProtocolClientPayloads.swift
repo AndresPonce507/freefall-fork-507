@@ -254,9 +254,12 @@ public struct InputNack: Codable, Equatable, Sendable {
 public struct ConfirmReply: Codable, Equatable, Sendable {
     public var confirm_id: String
     public var approved: Bool
-    public init(confirmID: String, approved: Bool) {
+    /// Why a no is not his: `not_shown`, the countdown could not be shown to him. Absent from an older app.
+    public var reason: String?
+    public init(confirmID: String, approved: Bool, reason: String? = nil) {
         self.confirm_id = confirmID
         self.approved = approved
+        self.reason = reason
     }
 }
 

@@ -123,6 +123,15 @@ public final class BuddyModel: ObservableObject {
     public var onCountdown: ((String) -> Void)?
     /// Is the screen the pill is on awake and unlocked, with the pill's window showing? Set by the app; no until then.
     var screenReady: (CGDirectDisplayID) -> Bool = BuddyModel.screenAwakeAndUnlocked
+    /// Is that screen awake and unlocked, whatever our window does? A pill that cannot show there is ours to repair.
+    var screenAwake: (CGDirectDisplayID) -> Bool = BuddyModel.awakeAndUnlocked
+    /// Repairs a pill that cannot show on a screen that is awake: 1 unhides the app and orders the panel front, 2 builds the panels again.
+    public var reshow: (Int) -> Void = { _ in }
+    var dark = 0.0
+    var repairs = 0
+    /// Why the answer being sent is a no, for the engine's list; set only while `onConfirm` runs.
+    public private(set) var answerReason: String?
+    static let notShownReason = "not_shown"
     /// Is the session open and not stopped? Set by the session; no until then.
     var sessionLive: () -> Bool = { false }
     /// Freefall is speaking: the microphone drops his words meanwhile, so a countdown does not count. Set by the session.
@@ -221,10 +230,12 @@ public final class BuddyModel: ObservableObject {
         answerConfirm(approved)
     }
 
-    public func answerConfirm(_ approved: Bool) {
+    public func answerConfirm(_ approved: Bool, reason: String? = nil) {
         guard let c = confirm else { return }
         confirm = nil
+        answerReason = reason
         onConfirm?(c.id, approved)
+        answerReason = nil
         set(state: approved ? .working : .idle)
         if !queued.isEmpty {
             let n = queued.removeFirst()
@@ -346,6 +357,7 @@ public final class BuddyModel: ObservableObject {
         }
         expireTimers(t)
         runCountdown(dt: dt, at: t)
+        repairSight(dt: dt)
         // Time only moves while something does, so a still companion publishes nothing.
         if isMoving { p.time = t }
         if p != pose { pose = p }
@@ -395,9 +407,9 @@ public final class BuddyModel: ObservableObject {
         }
     }
 
-    private func notDone(at t: Double) {
+    private func notDone(at t: Double, reason: String? = nil) {
         if confirm?.auto == true { onCountdown?(Self.notShown) }  // he may not see the bubble: say it
-        answerConfirm(false)
+        answerConfirm(false, reason: reason)
         bubble = Bubble(text: "Not done", style: .notice, start: t)
         Announcer.shared.announce("Not done")
     }
@@ -406,11 +418,13 @@ public final class BuddyModel: ObservableObject {
     /// Losing sight of it after it began, never finding it, or taking far too long all mean no.
     private func runCountdown(dt: Double, at t: Double) {
         guard var c = confirm, c.auto else { return }
-        let seeing = c.laidOut && pillRect != nil && (topSpot.map { screenReady($0.display) } ?? false)
+        let seeing = isSeen(c)
         c.waited += dt
         c.unseen = seeing ? 0 : c.unseen + dt
         let lost = !seeing && (c.seen > 0 || c.unseen > 3)
-        if !sessionLive() || lost || c.waited > c.total + 5 { return notDone(at: t) }
+        if !sessionLive() || lost || c.waited > c.total + 5 {
+            return notDone(at: t, reason: lost && screenAwake(sightDisplay) ? Self.notShownReason : nil)  // a locked screen is not a fault
+        }
         if seeing && !deaf() { c.seen += dt }
         confirm = c
         if c.seen >= c.total - 0.001 { answerConfirm(true) }

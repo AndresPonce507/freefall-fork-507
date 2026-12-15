@@ -126,6 +126,8 @@ class WireGate(SafetyGate):
             countdown_s=AUTO_S if auto else ASK_S,
             **({"auto": True} if auto else {}),
         )
+        if approved == "not_shown":  # his screen could not show it: a no that is ours to fix, so it is listed
+            self.tell("not_shown", cmd, verdict.reason)
         if approved is None:
             self.tell("no_answer", cmd, verdict.reason)
             await s.emit("say", text=NOT_SHOWN if auto else NO_ANSWER)

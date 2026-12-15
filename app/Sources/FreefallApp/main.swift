@@ -68,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         pointer.off()  // a swap left by a crash
         state.overlay.model.companion = false
+        let launchedHidden = StartVisible.run(NSApp)  // `open -j` starts us hidden, and nothing we order front shows until we are not
         state.overlay.show()
         indicatorObserver = state.$status.combineLatest(state.$captureMode, state.$privateApp)
             .combineLatest(state.$label, state.$listening, state.$pointerIcon)
@@ -96,7 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.talk.prepareMic()  // so the first word is not cut
         let atLogin = Self.launchedAtLogin()  // only the launch event knows
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in  // the button has no window yet
-            self?.openPopover(hiddenStart: atLogin)
+            self?.openPopover(hiddenStart: atLogin || launchedHidden)  // still no popover he did not ask for
         }
     }
 
@@ -105,6 +106,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         openPopover(hiddenStart: false)
         return false
     }
+
+    /// Hide Others from another app must not take the capsule away. No activation, so his app keeps the keys and ours do not come forward.
+    func applicationDidHide(_ n: Notification) { StartVisible.run(NSApp) }
 
     static func launchedAtLogin() -> Bool {
         let event = NSAppleEventManager.shared().currentAppleEvent
