@@ -41,7 +41,7 @@ _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
 _MARKS = {"comma": ",", "period": ".", "question mark": "?", "exclamation mark": "!", "exclamation point": "!"}
 _SPOKEN_MARK = re.compile(rf"\s*\b({'|'.join(_MARKS)})\b", re.I)
 _LINE_BREAK = re.compile(r"\bnew\s*(?:line|paragraph)\b", re.I)
-_NOISE = re.compile(r"\b(?:um+|uh+|er+|erm|hmm+|eh|este|type|press|click|enter|return)\b", re.I)  # words that are not text
+_NOISE = re.compile(r"\b(?:um+|uh+|er+|erm|hmm+|eh|type|press|click|enter|return)\b|\beste\s*$", re.I)  # words that are not text; "este" only as the last one
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
 _GO = re.compile(r"^(?:go|navigate)\s+to\s+(.+)$", re.I)
 # A web address he names: labels and a known ending; "dot" between words is ".". A browser by its spoken name.

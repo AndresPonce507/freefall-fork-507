@@ -43,6 +43,8 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
                 r"(?!Bearer\b|Basic\b|" + _AUTH_SCHEMES + r"\b)[^\s\"',;&}]{6,}", re.I), r"\1" + MARK),
     # OpenAI, OpenRouter, Anthropic, DashScope style: sk-..., sk-or-v1-..., sk-ant-...
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}"), MARK),
+    # GitHub, Slack, Stripe and AWS key shapes, with or without a Bearer before them
+    (re.compile(r"\b(?:gh[pousr]_|github_pat_|xox[abprs]-|[sr]k_live_|AKIA)[A-Za-z0-9_\-]{8,}"), MARK),
     # Google API keys
     (re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}"), MARK),
     # JWTs: three base64url segments, the first carrying the {"alg"... header (eyJ...)

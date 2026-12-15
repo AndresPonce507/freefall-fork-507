@@ -14,7 +14,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from .. import instant
+from .. import instant, issues
 from ..brain import BrainConfig
 from ..commands import PIXELS
 from ..capture.ring import FrameRing
@@ -406,8 +406,7 @@ class Session:
             b.provider = selected.Quoted(b.provider, asked)
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         self.resume.begin(b, t, ran)
-        if self.telemetry:
-            self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
+        self.telemetry and self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         self.stopped.discard(t.id)
         self.current = t.id
         self.claude_ask = listen.Request(text, tuple(ran), b, self.clock.now())
@@ -452,6 +451,7 @@ class Session:
         except Exception as exc:
             problem = listen.explain(exc, t.title)
             self.tasks.note(problem.words, t.id)
+            self.telemetry and self.telemetry.event("task_failed", **issues.crash(exc))  # the real error, not only the words he hears
         self.resume.ended(t.id, problem)
         if problem:
             self.stopped.add(t.id)
@@ -468,8 +468,7 @@ class Session:
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
         self.mode = mode or self.mode
         t = self.tasks.add(text, activate=True)
-        if self.telemetry:
-            self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
+        self.telemetry and self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.current, self.claude_ask = t.id, None
         self.job = asyncio.create_task(listen.instant_job(self, t, intent, decider))
@@ -493,6 +492,7 @@ class Session:
         """Run command lines found on the Mac, no model, as a task of their own. True when every line ran."""
         self.idle()
         t = self.tasks.add(text, activate=True)
+        self.telemetry and self.telemetry.event("task_start", task_id=t.id, mode=self.mode)  # so a failed step carries no earlier request
         self.stopped.discard(t.id)
         self.current, self.last_run, self.claude_ask = t.id, [], None
         self.job = asyncio.create_task(self._job(t, self.run_lines(t, lines, None, table), quiet))

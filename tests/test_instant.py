@@ -44,6 +44,7 @@ from freefall.server.session import HEADER
         ("double click", "click", dict(count=2)),
         ("right-click here", "click", dict(button="right")),
         ("type hello world", "type", dict(text="hello world")),
+        ("type este mensaje", "type", dict(text="este mensaje")),
         ('type "see you at 5, ok"', "type", dict(text="see you at 5, ok")),
         ("open Safari", "open", dict(text="Safari")),
         ("open the Downloads folder", "open", dict(text="Downloads")),
@@ -116,6 +117,7 @@ def test_a_web_address_is_opened_by_the_mac_alone_in_the_browser_he_names():
         "go to Zillow",
         "type um hello",  # a filler, a repeated or a spoken key word is not text
         "type type hello",
+        "type este",  # "este" alone is a filler; words after it make it text
         "type hello press enter",
     ],
 )

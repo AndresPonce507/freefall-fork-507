@@ -43,12 +43,13 @@ def verdict(line, *els, **kw):
     return full(line, *els, **kw).action
 
 
-def steps(lines, *els, app=None):
+def steps(lines, *els, app=None, menu=(), title=""):
     """The verdicts of `lines` in order through the real gate, each judged with the step before it."""
-    t, gate, last, out = (table(*els) if els else None), SafetyGate(None), None, []
+    t, gate, last, out = (table(*els, title=title) if els or title else None), SafetyGate(None), None, []
     for line in lines:
         cmd = parse_line(line, elements=t)
-        out.append(asyncio.run(gate.check(cmd, None, "", app=app, table=t, after=last)).action)
+        v = asyncio.run(gate.check(cmd, None, "", app=app, table=t, after=last, menu=list(menu)))
+        out.append(v.action + ("(auto)" if v.auto else ""))
         last = cmd
     return out
 
@@ -178,6 +179,11 @@ def test_a_click_or_tab_moves_the_cursor_whatever_the_old_list_shows():
     assert verdict("press return", after="click 5 5") == "confirm"  # an empty list
     assert verdict('type "x"', *on, after="click 50 110") == "deny"  # a secret field
     assert verdict('type "x"', *on, after="press tab") == "confirm"  # Tab may have reached it
+    link = el(4, "AXLink", "Forgot password?", y=150)
+    assert verdict('type "x"', link, after="press tab") == "allow"  # a link or text is not a field he types a secret in
+    body = {**el(5, "AXTextArea", "Message body", y=100, w=300, h=100), "focused": True}  # the old list
+    assert steps(["press tab", "press space"], body, el(6, "AXButton", "Send", y=250), app="Safari")[-1] == "confirm(auto)"
+    assert steps(["press tab", "press space"], title="Checkout - Pay now")[-1] == "confirm"
 
 
 def test_typing_into_a_secret_field_is_denied():
@@ -273,10 +279,16 @@ def test_a_combo_is_judged_by_its_menu_item():
 
 
 def test_a_held_modifier_joins_the_next_key():
-    assert steps(["hold cmd", "press delete"]) == ["allow", "confirm"]  # cmd+delete trashes files
+    assert steps(["hold cmd", "press delete"]) == ["allow", "confirm"]  # cmd+delete trashes files, and does not count down
     assert steps(["hold cmd", "hold shift", "press d"])[-1] == "confirm"  # two held: Mail's Send
-    assert steps(["hold control", "press m"])[-1] == "confirm"  # control+m is Return
     assert steps(["hold cmd", "release cmd", "press delete"])[-1] == steps(["hold shift", "press right"])[-1] == "allow"
+    send = [{"path": ["Message", "Send"], "keys": "cmd+r", "enabled": True}]
+    assert steps(["hold cmd", "press r"], app="Mail", menu=send)[-1] == "confirm(auto)"  # the app's own Send combo
+    pay = el(1, "AXStaticText", "x", x=300, y=280, w=5, h=5)
+    assert steps(["hold control", "press m"], pay, title="Checkout - Pay now")[-1] == "confirm"  # a Return: waits
+    assert steps(["hold control", "press m"], app="Chase Bank")[-1] == "confirm"
+    assert steps(["hold cmd", "hold shift", 'type "d"'], app="Mail")[-1] == steps(["hold cmd", 'type "q"'])[-1] == "confirm"  # typing: shortcuts
+    assert steps(["hold shift", 'type "Ana"'])[-1] == "allow"
 
 
 def test_a_named_type_line_nobody_bound_is_judged_as_the_text_and_never_run():
@@ -316,7 +328,9 @@ def test_a_plain_address_typed_with_one_return_after_cmd_l_in_a_browser_is_judge
     assert verdict('type "bloomberg.com\\n\\n"', after="press cmd+l", app="Google Chrome") == "confirm"  # two Returns
     bar = lambda text: verdict(f'type "{text}"', after="press cmd+l", app="Google Chrome")  # no Return in the text
     assert bar("https://evil.example.org/pay?amount=900") == "confirm"
-    assert bar("bloomberg.com") == bar("don diablo") == bar("weather") == "allow"
+    assert bar("bloomberg.com") == bar("don diablo") == bar("weather") == bar("Bloomberg.com") == "allow"
+    assert bar("localhost:3000") == bar("youtube.com/@x") == bar("YouTube.com/watch") == "allow"
+    assert bar("Evil.example.org:8080") == bar("localhost:3000/delete") == bar("localhost.evil.org:3000") == "confirm"
 
 
 def test_mail_links_allow_only_mail_fields():
@@ -426,6 +440,11 @@ def test_only_send_and_delete_verdicts_go_ahead_alone():
                  "Show password", "Delete forever", "Delete my account", "Delete all", "Eliminar para siempre", "Compra ahora", "Paga ahora", "Cash out", "Wire money", "Copy card number",
                  "Cierra sesión", "Cerrar la sesión", "Log off", "Withdrawal", "Unsend", "Place bid"):  # waits for his Yes, never counts down
         assert (v := full(f'click 5 5 "{name}"', nolist=True)).action == "confirm" and not v.auto, name
+    for name in ("Empty the Trash", "Enviar transferencia", "Enviar depósito", "Enviar reservación", "Share credentials", "Share access"):
+        assert not full(f'click 5 5 "{name}"', nolist=True).auto, name
+        assert not full("press cmd+e", menu=[{"path": ["File", name], "keys": "cmd+e"}]).auto, name
+    for name in ("Send message", "Enviar mensaje", "Delete photo", "Move to Trash"):
+        assert full(f'click 5 5 "{name}"', nolist=True).auto, name
     box = lambda name: {**el(1, role="AXTextArea", name=name), "focused": True}
     assert full("press return", box("Message")).auto  # a Return that may send
     assert not full("press return", box("Message"), app="Terminal").auto
@@ -446,5 +465,7 @@ def test_return_near_money_waits_for_him():
         assert full("press return", title=title, after='click 5 5 "Search"').auto is False
         assert verdict("press return", title=title, after='click 5 5 "Search"') == "confirm"
     assert verdict("press return", el(1, role="AXSearchField", name="Search"), after="focus #1", title="News") == "allow"  # a listed one runs as before
+    for title in ("The Secret Life of Pets", "Token Gallery", "Pin the Tail", "Card Games"):  # a secret word in a page title is not money
+        assert verdict("press return", title=title, after='click 5 5 "Search"') == "allow", title
     assert full("press return", {**el(1, role="AXTextArea", name="Card holder"), "focused": True}).auto is False
     assert full("press return", {**el(1, role="AXTextArea", name="Message"), "focused": True}, app="PayPal").auto is False

@@ -5,7 +5,17 @@ import json
 import sys
 from typing import Any
 
-from .issues import default_path, load, mark_fixed, open_problems, scrub, typed_in
+from .issues import (
+    NUMBERS,
+    SECRET,
+    default_path,
+    load,
+    mark_fixed,
+    open_problems,
+    scrub,
+    typed_in,
+)
+from .redact import redact
 from .telemetry import RunRecordError, iter_run
 
 USAGE = 'usage: freefall issues [--json] | issues show <id> [--json] | issues fixed <id> "<note>" [--json]'
@@ -30,6 +40,14 @@ def _step(e: dict[str, Any]) -> str | None:
     }.get(e["type"])
 
 
+def _safe(kind: str, line: str) -> str:
+    """The run record holds everything; the view takes keys out, and from a request the numbers, or all of it if he gave a secret."""
+    text = redact(line)
+    if SECRET.search(text):
+        return "(he was giving a secret)"
+    return NUMBERS.sub("…", text) if kind == "turn" else text
+
+
 def _task(run: str, t: float | None) -> list[str]:
     """The steps of the request this problem belongs to, from its run record, with typed text taken out."""
     events: list[dict[str, Any]] = []
@@ -44,7 +62,7 @@ def _task(run: str, t: float | None) -> list[str]:
     out = []
     for e in events[starts[-1] if starts else 0 :]:
         if (line := _step(e)) is not None:
-            out.append(f"  {e['type']}: {scrub(str(line).splitlines()[0], *typed)}")
+            out.append(f"  {e['type']}: {_safe(e['type'], scrub(str(line).splitlines()[0], *typed))}")
         if e["type"] == "run_done" and (t is None or e.get("t", 0) >= t):
             break
     return out

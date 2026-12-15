@@ -110,6 +110,13 @@ def test_f1_a_stop_word_said_twice_stops_the_running_task(monkeypatch):
 
 def test_f2_a_stop_with_a_filler_or_a_polite_word_is_a_stop():
     assert all(listen.stop_words(t) in listen.STOP for t in ("eh para", "este para", "para por favor", "stop right now", "stop everything", "no ya"))
+    stops = ("no stop", "no, stop", "wait stop", "stop wait", "no wait", "no para", "espera para", "never mind never mind", "never mind stop",
+             "no no no stop", "hold on", "hang on", "no um stop", "no hold on", "stop, no")
+    assert all(listen.stop_words(t) in listen.STOP for t in stops)
+    assert not any(listen.stop_words(t) in listen.STOP for t in ("stop the video", "stop sharing", "no open safari", "wait for me", "stop, open Safari", "hold on a second"))
+    answers_only = ("no", "no wait", "wait wait", "no, hold on", "espera")  # a waiting question: these only say No
+    assert all(listen.stop_words(t) in listen.NO_WORDS for t in answers_only)
+    assert not any(listen.stop_words(t) in listen.NO_WORDS for t in ("no stop", "no para", "never mind", "wait stop"))  # these end the task
 
 
 def test_f3_just_show_me_only_points():

@@ -134,11 +134,14 @@ class WireGate(SafetyGate):
 
     def tell(self, kind, cmd, reason):
         """One event for the list of what failed (issues.py); it never changes what the request does."""
-        typed = cmd.args.get("text") if cmd.verb in ("type", "el_type") else None
+        named = cmd.args.get("named")
+        verb, text = (named.verb, named.text) if named else (cmd.verb, cmd.args.get("text"))
+        typed = text or "" if verb in ("type", "el_type") else None  # what it would type; None for any other step
         if (log := self.s.telemetry) is None:
             return
-        with contextlib.suppress(Exception):
-            log.event("refusal", kind=kind, reason=scrub(reason or "no reason given", typed or ""))
+        with contextlib.suppress(Exception):  # the step is named (never its typed text) so the entry says what was refused
+            log.event("refusal", kind=kind, reason=scrub(f"{describe_command(cmd)}: {reason or 'no reason given'}", typed or ""),
+                      typing=typed is not None)
 
     async def finalize(self, cmd, v):
         v = self.ordered_verdict(cmd, v)

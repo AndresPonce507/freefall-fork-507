@@ -18,6 +18,7 @@ from freefall.providers.fake import FakeProvider
 from freefall.recipes import Recipes
 from freefall.safety.gate import SafetyGate, Verdict
 from freefall.safety.killswitch import KillSwitch
+from freefall.telemetry import Telemetry, read_run
 from freefall.types import Frame
 
 W, H = 400, 300
@@ -174,14 +175,21 @@ class Flaky:
         yield 'press "Reply"\n'
 
 
-def test_a_passing_provider_error_is_retried_once_not_twice():
+def test_a_passing_provider_error_is_retried_once_not_twice(tmp_path):
     ok = Flaky(1)
     brain, sink, _ = make("", tbl(el(1, "Reply")), provider=ok, max_turns=1)
     run(brain)
     assert ok.calls == 2 and sink.seen == ["press #1"]
     bad = Flaky(9)
     brain, sink, _ = make("", tbl(el(1, "Reply")), provider=bad, max_turns=1)
+    brain.telemetry = Telemetry(tmp_path / "runs", SessionClock(), session_id="s", issues=tmp_path / "issues.jsonl")
     assert run(brain).status == "error" and bad.calls == 2 and not sink.seen
+    kept = {e["type"]: e for e in read_run(brain.telemetry.path)}
+    assert kept["provider_error"]["error"] == "ProviderError: overloaded" and kept["turn"]["elements"] == 1  # the type stays
+    brain, _, _ = make("", tbl(el(1, "Reply")), provider=Flaky(0), max_turns=1)
+    brain.telemetry, brain.elements = Telemetry(tmp_path / "runs", SessionClock(), session_id="n", issues=tmp_path / "i.jsonl"), None
+    run(brain)
+    assert next(e for e in read_run(brain.telemetry.path) if e["type"] == "turn")["elements"] is None  # no list is not an empty one
 
 
 def test_a_return_after_a_step_that_moved_the_cursor_is_judged_for_the_place_it_lands_in():

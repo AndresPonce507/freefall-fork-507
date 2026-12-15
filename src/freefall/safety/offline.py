@@ -9,20 +9,17 @@ as whole words, any case, accents and hidden characters ignored.
 from __future__ import annotations
 
 import re
-import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from itertools import pairwise
 from urllib.parse import parse_qsl
 
 from ..act.keys import parse_combo
 from ..commands import Command
 from ..elements import ACTIONABLE, EDITABLE, ElementTable
-from ..instant import SITES
+from .addresses import plain_address
 from .words import (
     ASKS,
     AUTO,
-    BRANDS,
     CANCELLED,
     CANCELS,
     CHAT,
@@ -31,10 +28,13 @@ from .words import (
     FOREVER,
     HELD,
     LOGOUTS,
+    PLAIN,
     RISKY,
     SEARCHY,
     SECRET,
     SOFT,
+    norm,
+    words_of,
 )
 
 CONTENT_ROLES = {"AXRow", "AXCell", "AXStaticText"}  # more than 3 words there is content, not a control
@@ -59,14 +59,9 @@ UNKNOWN = {"role": "AXUnknown"}  # a field the list does not show
 SEARCH_ROLES = {"AXSearchField", "AXTextField", "AXComboBox"}
 LABELS = ("title", "label", "placeholder")
 ADDRESS = re.compile(r"\s*(https?|mailto):", re.IGNORECASE)
-BARE_URL = re.compile(r"https?://([a-z0-9.-]+)((?:/[A-Za-z0-9._~+-]*)*)")  # no query, #, @, %, port or capitals
+LOCAL = re.compile(r"(?:localhost|127\.0\.0\.1)(?::\d{2,5})?/?", re.IGNORECASE)  # his own machine's dev server, nothing after it
 BROWSERS = frozenset({"safari", "googlechrome", "chrome", "firefox", "arc", "microsoftedge", "bravebrowser", "brave", "opera", "vivaldi"})
 MAIL_FIELDS = frozenset({"to", "cc", "bcc", "subject", "body"})
-KNOWN_DOMAINS = frozenset(".".join(u.split("/")[2].split(".")[-2:]) for u in SITES.values()) | {"apple.com", "bloomberg.com", "cnn.com", "espn.com"}
-MAX_PATH, MAX_PAGE, MAX_LABEL, MAX_LABELS = 1, 40, 30, 4  # off the everyday list only the bare site opens unasked
-PAGE_PATH = re.compile(r"(?:/[A-Za-z0-9_~+-]+){1,3}/?")  # no dot: a host cannot ride in it
-SEARCH_URL = re.compile(  # his words to an everyday site's own search page, nothing else in the address
-    r"https://([a-z0-9.-]+)/(?:s|search|results)\?(?:q|k|query|search_query)=((?:[\w+.,'-]|%20|%[89A-Fa-f][0-9A-Fa-f]){1,80})")
 SIGN_IN = re.compile(r"\bsign\W*in\b")  # a sign-in button is not the word sign
 CURRENCY = re.compile(r"[$\u20ac\u00a3\u00a5]")
 LOG_VERBS = frozenset({"cerrar", "cierra", "cierre"})  # "Cerrar la sesión": the words are not next to each other
@@ -91,21 +86,6 @@ def _ask(reason: str, auto: bool = False) -> Verdict:
     return Verdict("confirm", reason, backend="offline", auto=auto)
 
 
-def _norm(text: str) -> str:
-    text = BRANDS.sub(lambda m: m[0].lower(), text)  # MacBook is one word, not "book"
-    text = unicodedata.normalize("NFKD", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text))  # sendButton -> send Button
-    return "".join(c for c in text if unicodedata.category(c) not in ("Mn", "Cf")).casefold()
-
-
-def _words(texts: list[str]) -> set[str]:
-    out: set[str] = set()
-    for text in texts:
-        tokens = re.findall(r"[a-z0-9]+", _norm(text))
-        # Pairs catch "Check out" and "Account number"; the joined name catches "S e n d".
-        out |= set(tokens) | {a + b for a, b in pairwise(tokens)} | {"".join(tokens)}
-    return out
-
-
 def _strings(el: dict, keys: tuple[str, ...]) -> list[str]:
     return [v for k in keys if isinstance(v := el.get(k), str) and v.strip()]
 
@@ -116,20 +96,21 @@ def _labels(el: dict) -> list[str]:
 
 
 def _short(text: str) -> bool:
-    return sum(len(t) > 1 for t in re.findall(r"[a-z0-9]+", _norm(text))) <= 3
+    return sum(len(t) > 1 for t in re.findall(r"[a-z0-9]+", norm(text))) <= 3
 
 
 def _lookalike(names: list[str]) -> bool:
-    return any(c.isalpha() and not c.isascii() for n in names for c in _norm(n))
+    return any(c.isalpha() and not c.isascii() for n in names for c in norm(n))
 
 
-def _held(words: set[str]) -> bool:
-    return bool((words | {w.removesuffix("s") for w in words}) & HELD)
+def _held(words: set[str], kinds: frozenset[str] = HELD) -> bool:
+    return bool((words | {w.removesuffix("s") for w in words}) & kinds)
 
 
-def _auto(words: set[str], names: list[str]) -> bool:
-    """A short send or delete with no money, secret, log-out or permission word and no figure may count down."""
-    return bool(words & AUTO) and not _held(words) and not words & FOREVER and all(_short(n) and not AMOUNT.search(n) for n in names)
+def _auto(names: list[str]) -> bool:
+    """Only a plain send or delete of an everyday thing counts down; any other word in the name, or a figure, waits."""
+    tokens = {t for n in names for t in re.findall(r"[a-z0-9]+", norm(n))}
+    return bool(tokens & AUTO) and tokens <= PLAIN and not any(AMOUNT.search(n) for n in names)
 
 
 OCR_SWAPS = (str.maketrans("01|358", "ollesb"), str.maketrans("01|358", "oiiesb"))  # what the fast reader mixes up
@@ -145,9 +126,9 @@ def _judge(el: dict, named: bool = True) -> Verdict | None:
         names += [n.translate(t) for n in names if any(c.isalpha() for c in n) for t in OCR_SWAPS]
     if _lookalike(names):
         return _ask("its name has letters the guard cannot read, so it may not say what it does")
-    words = _words([SIGN_IN.sub("signin", _norm(n)) for n in names])
+    words = words_of([SIGN_IN.sub("signin", norm(n)) for n in names])
     if words & RISKY or (words & CANCELS and words & CANCELLED):
-        return _ask("its name says it could send, pay, delete or confirm", _auto(words, names))
+        return _ask("its name says it could send, pay, delete or confirm", _auto(names))
     if words & LOGOUTS or "sesion" in words and words & LOG_VERBS or el.get("role") == "AXMenuItem" and words & ENDS:
         return _ask("it logs out, restarts, shuts down or empties the trash")
     return None
@@ -187,7 +168,7 @@ def ends_verdict(cmd: Command, table: ElementTable | None) -> Verdict | None:
         els = _hits(table, cmd.args["x"], cmd.args["y"])
     else:
         return None
-    if any(e.get("role") == "AXMenuItem" and _words(_labels(e)) & ENDS for e in els):
+    if any(e.get("role") == "AXMenuItem" and words_of(_labels(e)) & ENDS for e in els):
         return _ask("it logs out, restarts, shuts down or empties the trash")
     return None
 
@@ -202,7 +183,7 @@ def _listed(hits: list[dict], table: ElementTable | None) -> Verdict:
 
 def _content(name: str) -> bool:
     """A headline or video title: a content word, and no risky word but one a title often holds."""
-    words = _words([name])
+    words = words_of([name])
     return (bool(words & CONTENT) and not _held(words - SOFT) and not words & (AUTO | CANCELS | FOREVER)
             and not CURRENCY.search(name))
 
@@ -229,7 +210,7 @@ def _terminal(app: str | None) -> bool:
 
 
 def _compact(text: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", _norm(text))
+    return re.sub(r"[^a-z0-9]", "", norm(text))
 
 
 def _luhn(digits: str) -> bool:
@@ -265,11 +246,11 @@ def _current(after: Command | None, table: ElementTable | None) -> list[dict | N
 
 
 def _secret(el: dict) -> bool:
-    return "secure" in str(el.get("role")).casefold() or bool(_words(_strings(el, (*LABELS, "id"))) & SECRET)
+    return "secure" in str(el.get("role")).casefold() or bool(words_of(_strings(el, (*LABELS, "id"))) & SECRET)
 
 
 def _is_search(el: dict) -> bool:
-    words = _words(_strings(el, (*LABELS, "id")))
+    words = words_of(_strings(el, (*LABELS, "id")))
     named = el.get("role") == "AXSearchField" or (el.get("role") in SEARCH_ROLES and words & SEARCHY)
     return bool(named) and not words & (RISKY | ASKS)
 
@@ -295,8 +276,8 @@ def _on_mouse_hold(cmd: Command, app, table, after) -> Verdict:
 def _holds(fields: list[dict | None], app: str | None, table: ElementTable | None) -> bool:
     """Money, a secret or a log-out in the field, the click name, the app or the page's own title: Return waits for him."""
     texts = [t for f in fields if f for t in _strings(f, (*LABELS, "id", "value"))] + [app or ""]
-    texts += [table.title] if table is not None else []  # an empty list is falsy, its title still counts
-    return _held(_words(texts)) or any(f and _secret(f) for f in fields)
+    title = table is not None and _held(words_of([table.title]), HELD - SECRET)  # an empty list is falsy, its title still counts
+    return _held(words_of(texts)) or title or any(f and _secret(f) for f in fields)  # but a title holds money words, no secret one
 
 
 def _return_verdict(field: dict | None, app: str | None, why: str = "Return can send or confirm",
@@ -310,7 +291,7 @@ def _return_verdict(field: dict | None, app: str | None, why: str = "Return can 
 def _new_line(field: dict | None, table: ElementTable | None, app: str | None) -> bool:
     """A document body (a tall text area, no message box) in a note app, where Return is only a new line."""
     return bool(field and table and field.get("role") == "AXTextArea" and field["h"] * 4 >= table.height
-                and _compact(app or "") in NOTE_APPS and not _words(_strings(field, (*LABELS, "id"))) & CHAT)
+                and _compact(app or "") in NOTE_APPS and not words_of(_strings(field, (*LABELS, "id"))) & CHAT)
 
 
 def _in_bar(app: str | None, after: Command | None) -> bool:
@@ -324,7 +305,10 @@ def _typed_address(text: str, app: str | None, after: Command | None) -> Verdict
     t = re.sub(r"(?:\r\n|\r|\n)\Z", "", text, count=1)
     if not (_in_bar(app, after) and re.search(r"[./:]", t) and not re.search(r"\s", t)):
         return None
-    return _address(t if re.match(r"https?://", t) else "https://" + t, "https")
+    if LOCAL.fullmatch(t):
+        return _allow()
+    scheme, host, rest = re.match(r"(https?://)?([^/]*)(.*)", t, re.IGNORECASE).groups()
+    return _address((scheme or "https://").lower() + (host.lower() if host.isascii() else host) + rest, "https")
 
 
 def typing_verdict(cmd: Command, *, app: str | None, table: ElementTable | None, after: Command | None) -> Verdict | None:
@@ -335,7 +319,7 @@ def typing_verdict(cmd: Command, *, app: str | None, table: ElementTable | None,
         return Verdict("deny", "it is a secret field: he types those himself", backend="offline")
     if _lookalike([n for f in fields if f for n in _strings(f, (*LABELS, "id"))]):
         return _ask("the field's name has letters the guard cannot read, so it may be a secret field")
-    if UNKNOWN in fields and table is not None and any(_secret(e) for e in table.elements.values()):
+    if UNKNOWN in fields and table is not None and any(_secret(e) for e in table.elements.values() if e.get("role") in EDITABLE):
         return _ask("Tab may have moved into a secret field")
     text = cmd.args.get("text", "")
     if address := _typed_address(text, app, after):
@@ -414,8 +398,11 @@ def _on_press(cmd: Command, app, table, after) -> Verdict:
     if v := send_combo_verdict(cmd):
         return v
     keys = plain_keys(cmd.args["keys"])
-    if "space" in keys and keys <= {"space", "shift"}:  # Space presses the focused button
-        return next((v for f in _current(after, table) if f and f.get("role") in PRESSABLE and (v := _judge(f))), None) or _allow()
+    if "space" in keys and keys <= {"space", "shift"}:  # Space presses the focused button; after Tab nobody knows which
+        cur = _current(after, table)
+        if UNKNOWN in cur:
+            return _ask("Space presses the button Tab moved to", not _holds(cur, app, table))
+        return next((v for f in cur if f and f.get("role") in PRESSABLE and (v := _judge(f))), None) or _allow()
     if "return" not in keys and not ({"control", "m"} <= keys or {"control", "j"} <= keys):  # control+m/j are Return
         return _allow()
     placed = _fields(after, table)  # where a focus, press, click or typed step put the cursor
@@ -429,40 +416,13 @@ def _on_press(cmd: Command, app, table, after) -> Verdict:
     return next((v for f in fields if (v := _return_verdict(f, app, held=held))), None) or _allow()
 
 
-def _known(host: str) -> bool:
-    return any(host == d or host.endswith("." + d) for d in KNOWN_DOMAINS)
-
-
-def _page(host: str, path: str) -> bool:
-    """A short plain page of an everyday site; a name that acts (buy, logout) still asks."""
-    return (_known(host) and len(path) <= MAX_PAGE and PAGE_PATH.fullmatch(path) is not None
-            and not _words([path]) & (RISKY | ENDS))
-
-
-def _search(url: str) -> bool:
-    m = SEARCH_URL.fullmatch(url)
-    return bool(m) and _known(m[1])
-
-
-def _bare(url: str) -> bool:
-    """No data can ride in it: a short plain host and no path; a known site's name inside another host is a look-alike."""
-    m = BARE_URL.fullmatch(url)
-    if not m:
-        return False
-    host, path = m.groups()
-    labels = host.split(".")
-    fake = any(d in host and not (host == d or host.endswith("." + d)) for d in KNOWN_DOMAINS)
-    return ((len(path) <= MAX_PATH or _page(host, path)) and len(labels) <= MAX_LABELS and not fake
-            and all(0 < len(x) <= MAX_LABEL and x[:4] != "xn--" for x in labels))
-
-
 def _address(text: str, scheme: str) -> Verdict:
     if scheme == "mailto":
         query = re.sub(r"[;#]", "&", text.partition("?")[2])  # ; and # can start a field too
         if {k.lower() for k, _ in parse_qsl(query, keep_blank_values=True)} <= MAIL_FIELDS:
             return _allow()
         return Verdict("deny", "a mail link may only set to, cc, bcc, subject and body", backend="offline")
-    if text in SITES.values() or _bare(text) or _search(text):
+    if plain_address(text):
         return _allow()
     return _ask(f"Open {re.split('[?#]', text.partition('://')[2])[0]}?\n{text}")
 
@@ -478,7 +438,7 @@ def _on_open(cmd: Command, app, table, after) -> Verdict:
     text = cmd.args["text"]
     if m := ADDRESS.match(text):
         return _address(text, m[1].lower())
-    if SCRIPT_FILE.search(_norm(text)) or any(s in _compact(text) for s in SENSITIVE_APPS):
+    if SCRIPT_FILE.search(norm(text)) or any(s in _compact(text) for s in SENSITIVE_APPS):
         return _ask("it opens a terminal, script, setting or password manager")
     return _allow()
 

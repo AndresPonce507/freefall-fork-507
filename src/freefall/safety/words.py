@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import re
+import unicodedata
+from itertools import pairwise
 
 RISKY = frozenset({
     "send", "post", "publish", "pay", "buy", "purchase", "order", "checkout", "transfer", "withdraw", "deposit",
@@ -32,6 +34,12 @@ CHAT = frozenset({"message", "reply", "comment", "chat", "mensaje", "responder",
 AUTO = frozenset({"send", "post", "publish", "share", "delete", "remove", "trash", "enviar", "publicar", "compartir", "borrar",
                   "eliminar", "papelera", "tweet", "retweet", "repost", "envia", "envialo", "manda", "mandar", "elimina", "elimine", "borra", "borre",
                   "suprimir", "quitar"})
+PLAIN = AUTO | frozenset({  # the only other words a name that counts down may hold: fillers and everyday things sent or deleted
+    "a", "an", "the", "to", "it", "this", "now", "move", "button", "btn", "message", "messages", "email", "emails", "mail",
+    "reply", "comment", "post", "photo", "photos", "file", "files", "draft", "conversation", "chat", "note", "notes", "feedback",
+    "el", "la", "lo", "los", "las", "un", "una", "al", "esto", "ahora", "mover", "mensaje", "mensajes", "correo", "correos",
+    "respuesta", "comentario", "publicacion", "foto", "fotos", "archivo", "archivos", "borrador", "conversacion", "nota", "notas",
+})
 FOREVER = frozenset({"forever", "permanently", "permanent", "permanentemente", "definitivamente", "siempre", "account", "cuenta",
                      "all", "everything", "todo", "todos"})  # deleting for good waits, like emptying the trash
 SOFT = frozenset({"continue", "continuar", "book", "yes", "si", "ok", "trade", "swap", "stake", "invest", "rent", "install", "reset"})  # a headline holds these
@@ -55,3 +63,18 @@ ASKS = frozenset({"ask", "assistant", "chatgpt", "gemini", "claude", "copilot"})
 # Only these exact spellings; any other camel-case name still splits ("SendMessage", "PlaceOrder").
 BRANDS = re.compile(r"(?<![A-Za-z])(?:MacBook|PayPal|SendGrid|SendBird|PostHog|Postmates|OrderUp|DocuSign|HelloSign|WeTransfer|TweetDeck"
                     r"|OkCupid|SharePoint|ShareFile|BookMyShow|BookStack)(?![a-z])")
+
+
+def norm(text: str) -> str:
+    text = BRANDS.sub(lambda m: m[0].lower(), text)  # MacBook is one word, not "book"
+    text = unicodedata.normalize("NFKD", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text))  # sendButton -> send Button
+    return "".join(c for c in text if unicodedata.category(c) not in ("Mn", "Cf")).casefold()
+
+
+def words_of(texts: list[str]) -> set[str]:
+    out: set[str] = set()
+    for text in texts:
+        tokens = re.findall(r"[a-z0-9]+", norm(text))
+        # Pairs catch "Check out" and "Account number"; the joined name catches "S e n d".
+        out |= set(tokens) | {a + b for a, b in pairwise(tokens)} | {"".join(tokens)}
+    return out

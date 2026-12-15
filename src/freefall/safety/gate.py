@@ -206,6 +206,12 @@ class SafetyGate:
         the offline guard; unknown means it asks."""
         if cmd.verb == "named" and cmd.args["named"].verb == "type":  # not bound yet: judged as the text it would type
             cmd = Command("type", {"text": cmd.args["named"].text}, cmd.raw, cmd.index)
+        held = sorted(self.held & MODIFIERS)  # the Mac ORs the held flags into every key it presses or types
+        if cmd.verb == "type" and set(plain_keys(held)) & {"cmd", "control"}:
+            return Verdict("confirm", "typed letters press shortcuts while cmd or control is held", backend="offline")
+        if cmd.verb == "press" and held:  # judged as the combo it becomes, with the menu, the app and the list
+            keys = [*held, *cmd.args["keys"]]
+            cmd = Command("press", {"keys": keys}, "press " + "+".join(keys), cmd.index)
         v = self.rule_check(cmd, app=app, table=table, after=after, menu=menu)
         if v is not None and v.action == "deny":
             return v
@@ -226,19 +232,11 @@ class SafetyGate:
         return await self.finalize(
             cmd, await self.assess(cmd, frame, context, app=app, table=table, after=after, menu=menu))
 
-    def held_join(self, cmd: Command) -> Verdict | None:
-        """A held modifier joins the key pressed (the Mac ORs the held flags in): judged as the key it becomes."""
-        joined = Command("press", {"keys": [*cmd.args["keys"], *(self.held & MODIFIERS)]}, cmd.raw, cmd.index)
-        return next((w for w in (self.rule_check(joined), offline_verdict(joined, app=None, table=None, after=None))
-                     if w and w.action != "allow"), None)
-
     def ordered_verdict(self, cmd: Command, v: Verdict) -> Verdict:
         # Assessments run concurrently; this runs in command order. Held keys
         # and buttons no longer need a confirmation (they are not
         # irreversible, and Esc twice releases them). With confirmations off,
         # nothing asks; deny rules still hold.
-        if cmd.verb == "press" and v.action == "allow" and self.held & MODIFIERS:
-            v = self.held_join(cmd) or v
         if v.action == "confirm" and not self.confirmations:
             return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v

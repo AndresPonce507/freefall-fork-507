@@ -34,8 +34,8 @@ BUTTON_WAIT_S = 2.0  # a later clause waits this long for its button to appear
 MAX_MENU = 400
 QUIET = frozenset({"scroll", "el_focus", "el_press", "open", "press"})
 QUIET_KEYS = frozenset({("control", "tab"), ("control", "shift", "tab"), ("cmd", "="), ("cmd", "-")})
-STOP = frozenset({"stop", "cancel", "wait", "never mind", "nevermind", "no", "para", "cancela", "espera"})
-NO_WORDS = frozenset({"no", "cancel", "wait", "don t", "cancela", "espera"})  # alone, while a question waits: they answer it No
+STOP = frozenset({"stop", "cancel", "wait", "never mind", "nevermind", "hold on", "hang on", "no", "para", "cancela", "espera"})
+NO_WORDS = frozenset({"no", "cancel", "wait", "hold on", "hang on", "don t", "cancela", "espera"})  # alone, while a question waits: they answer it No
 FIX_S = 6.0  # a correction after a task ended this recently still goes on with it
 STOP_LEAD = frozenset({"okay", "ok", "please", "um", "uh", "hey", "oh", "freefall", "eh", "este", "pues", "bueno", "o", "sea"})
 STOP_TAIL = frozenset({"that", "it", "now", "please", "right", "everything", "this", "ya", "por", "favor"})
@@ -94,15 +94,29 @@ class Step:
     first: tuple[str, ...] = ()  # a scroll longer than one notch: the one notch that goes at once
 
 
+def _only_stop_words(found: list[str]) -> str:
+    """"no, um, stop" -> "stop", "no wait" -> "no": a phrase of nothing but stop words, or "" when another word is in it."""
+    items: list[str] = []
+    for w in (w for w in found if w not in STOP_LEAD):
+        joined = f"{items[-1]} {w}" if items else ""
+        if joined in STOP:
+            items[-1] = joined
+        elif not items or items[-1] != w:
+            items.append(w)
+    if not items or not STOP.issuperset(items):
+        return ""
+    return items[0] if len(items) == 1 else "no" if NO_WORDS.issuperset(items) else "stop"
+
+
 def stop_words(text: str) -> str:
-    """"okay stop that" -> "stop", "stop stop" -> "stop": what a stop word is judged on."""
+    """"okay stop that" -> "stop", "stop stop" -> "stop", "no, stop" -> "stop": what a stop word is judged on."""
     said = words(text)
     found = [w for w, before in zip(said, (None, *said)) if w != before]
     while found and found[0] in STOP_LEAD:
         found.pop(0)
     while found and found[-1] in STOP_TAIL:
         found.pop()
-    return " ".join(found)
+    return _only_stop_words(found) or " ".join(found)
 
 
 def says_dont(text: str) -> bool:

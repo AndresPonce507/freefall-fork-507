@@ -507,7 +507,7 @@ class Brain(DoneChecks, Pointing, Seeking):
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
         )
         self._log("turn", turn=turn, frame_seq=frame.seq, frame_t=frame.t, request_t=request_t, context=context,
-                  elements=len(table) if table else 0)
+                  elements=None if table is None else len(table))
 
         def new_parser() -> LineParser:
             return LineParser(width=frame.width, height=frame.height, space=self.space, elements=table or None)
@@ -638,7 +638,7 @@ class Brain(DoneChecks, Pointing, Seeking):
         except (asyncio.CancelledError, Exception) as exc:
             if isinstance(exc, Exception):
                 self.print(f"provider error: {type(exc).__name__}: {str(exc)[:300]}")
-                self._log("provider_error", error=str(exc)[:500])
+                self._log("provider_error", error=f"{type(exc).__name__}: {exc}"[:500])
             children = [disp_task, *assessments, *watchers]
             for child in children:
                 child.cancel()
