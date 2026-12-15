@@ -81,11 +81,7 @@ public final class Executor {
     /// target is not running. Replaceable in tests.
     public lazy var windowStack: () -> [StackedWindow]? = { [unowned self] in
         guard let name = self.targetApp, let pid = Apps.find(name)?.processIdentifier else { return nil }
-        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-            return []
-        }
-        let own = OwnWindows.snapshot()
-        return Self.clickStack(info, target: pid, own: self.ownPID, ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks)
+        return Self.liveStack(pid: pid)
     }
 
     /// The windows a HID click can land on, front to back, from
@@ -143,6 +139,7 @@ public final class Executor {
     var axTypeSleep: (useconds_t) -> Void = { usleep($0) }
     var typing = TypingEnv()
     var reach = ReachEnv()
+    var scroll = ScrollEnv()
 
     public init(mode: InputMode, targetApp: String? = nil, poster: EventPoster? = nil, clock: SessionClock = SessionClock()) {
         self.mode = mode
@@ -299,6 +296,18 @@ public final class Executor {
         }
     }
 
+    /// A point on another app than the one `open` brought up ends that app's turn: he acts on another app now.
+    func endOpened(unlessOn pid: pid_t, cursor: CGPoint?) {
+        if cursor != nil, let o = opened, o.pid != pid { opened = nil }
+    }
+
+    /// Keys or a button held on another app are let go; true when that happened.
+    func releasedHeld(awayFrom pid: pid_t) -> Bool {
+        guard !held.isEmpty, lastPID != pid else { return false }
+        releaseAll()
+        return true
+    }
+
     func background(_ cmd: Command, planned: [OSEvent], planHeld: HeldState, cursor: CGPoint?) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor) }
 
@@ -316,14 +325,12 @@ public final class Executor {
             break
         }
 
-        guard let pid = targetPID(at: cursor) else { return noTarget(cursor, planned: planned, cursor: cursor) }
-        if !held.isEmpty && lastPID != pid {
-            releaseAll()
-            return fail("target_changed")
-        }
+        guard let pid = pidFor(cmd, at: cursor) else { return noTarget(cursor, planned: planned, cursor: cursor) }
+        if releasedHeld(awayFrom: pid) { return fail("target_changed") }
         lastPID = pid
-        if cursor != nil, let o = opened, o.pid != pid { opened = nil }  // he acts on another app now
+        endOpened(unlessOn: pid, cursor: cursor)
         let app = AXNode.application(pid: pid)
+        if case .scroll = cmd { return scrolled(planned: planned, pid: pid, cursor: cursor) }
 
         // AX first.
         switch preferAX ? cmd : .wait(ms: 0) {

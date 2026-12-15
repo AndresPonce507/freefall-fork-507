@@ -244,7 +244,7 @@ class WireSink(Executor):
             s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
             s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
-        answer = (reply.get("observed") or {}).get("reply") if cmd.verb == "file_find" else None
+        answer = (reply.get("observed") or {}).get("reply") if cmd.verb in ("file_find", "scroll") else None
         return ExecResult(cmd, posted_t=s.clock.now(), answer=answer[:MAX_ANSWER] if isinstance(answer, str) else None)
 
 

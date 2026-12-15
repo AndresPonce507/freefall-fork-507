@@ -1,6 +1,7 @@
 """Named steps in the planner loop: bound when their turn comes, judged on the element they landed on."""
 import asyncio
 import time
+from types import SimpleNamespace
 
 from test_elements import FIELD, SEARCH, payload
 from test_elements import client as session
@@ -18,6 +19,7 @@ from freefall.providers.fake import FakeProvider
 from freefall.recipes import Recipes
 from freefall.safety.gate import SafetyGate, Verdict
 from freefall.safety.killswitch import KillSwitch
+from freefall.server.dispatch import WireSink
 from freefall.telemetry import Telemetry, read_run
 from freefall.types import Frame
 
@@ -376,3 +378,25 @@ def test_a_press_between_the_click_and_the_return_still_asks():
         assert "press return" not in search_run(script, max_turns=1)[1]
     assert "press return" not in search_run([SEARCH_CLICK, 'type "hi"\npress return\n', "done\n"], sink=Fails(), max_turns=3)[1]  # the click failed
 
+
+
+def test_a_scroll_that_says_it_is_at_the_end_tells_the_brain_so():
+    clock, ring = SessionClock(), FrameRing()
+    ring.push(Frame(b"j", W, H, clock.now()), seq=1)
+
+    class Wire:
+        local, mode, cmd_id, acted, last_scroll, cfg = False, "background", "c1", [], None, SimpleNamespace(ring_size=4)
+
+        def validate_mode(self, mode): pass
+
+        async def label(self, text): pass
+
+        async def emit(self, *a, **k): pass
+
+        async def request(self, *a, **k):
+            return {"ok": True, "observed": {"reply": "Already at the bottom"}}
+
+    wire = Wire()
+    wire.clock, wire.ring = clock, ring
+    res = asyncio.run(WireSink(wire).execute(parse_line("scroll 10 10 0 400"), ring.newest()))
+    assert res.error is None and res.answer == "Already at the bottom"

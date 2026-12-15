@@ -16,6 +16,7 @@ from .. import reflex
 from ..brain.opening import opening
 from ..elements import ElementTable
 from ..providers import get_provider
+from . import listen
 from .dispatch import scripted
 from .early import EarlyStart, Started, words
 from .listen import (
@@ -89,6 +90,7 @@ class Ears:
         self.closed: deque[str] = deque(maxlen=16)  # settled or replaced: nothing more is heard from them
         self.finals: set[asyncio.Task] = set()
         self.said_no: str | None = None  # the utterance whose first words already answered a question No
+        self.ran_at: float | None = None  # when the newest instant command (not a button he named) ran or began
         self.lock = asyncio.Lock()  # one step at a time: an early step finishes before the final text decides
         self.h = self._new(None)
 
@@ -129,6 +131,7 @@ class Ears:
     async def hear(self, uid, text, final, asked=()) -> None:
         if not (isinstance(uid, str) and isinstance(text, str) and isinstance(final, bool)):
             raise TypeError("invalid speech")
+        text = listen.without_where(text)
         if uid in self.closed:  # after its final, or an utterance that was replaced
             return
         self._dont(uid, text)
@@ -151,7 +154,7 @@ class Ears:
                 timer.cancel()
             if h.pump:
                 h.pump.cancel()
-            for old in [t for t in self.finals if not t.done() and self.said_no != uid]:  # a new request replaces the one before it; a No lets the one that asked go on
+            for old in [t for t in self.finals if not t.done() and self.said_no != uid and not listen.fragment(self.s, h.t0, self.ran_at, text)]:  # a new request replaces the one before it; a No lets the one that asked go on
                 old.cancel()
                 await asyncio.gather(old, return_exceptions=True)
             self._spawn(self.finals, self._final, h, text, asked)
@@ -207,7 +210,7 @@ class Ears:
 
     def _head_start(self, h: Heard, text: str) -> None:
         """Claude starts on the words, unless the Mac can do all of them itself."""
-        if kind(text):  # "continue" and "try again" are answered on the Mac
+        if kind(text) or listen.cut_off(text) or listen.fragment(self.s, h.t0, self.ran_at, text):  # answered on the Mac, or not said yet, or only where or how
             return
         parts = reflex.clauses(text)
         rest = parts if h.turned or not h.k else parts[h.k :]
@@ -222,7 +225,7 @@ class Ears:
     def _tail(h: Heard, text: str, parts: list[str], earlier: Request | None = None) -> str:
         """The words Claude is asked for: all of them, unless clauses already ran on the Mac; after a pause, the request before too."""
         own = text if h.turned or not h.k else " ".join(parts[h.k :])
-        return f"{earlier.text} {own}" if earlier else own
+        return listen.merge(earlier.text, own) if earlier else own
 
     @staticmethod
     def _check_turn(h: Heard, parts: list[str]) -> None:
@@ -300,7 +303,9 @@ class Ears:
         return ok
 
     async def _clause(self, h: Heard, clause: str, lines: Sequence[str], *, quiet: bool = False) -> bool:
+        self.ran_at = listen.instant_at(clause, self.s)
         ok = await self._run(h, clause, lines, quiet=quiet)
+        self.ran_at = self.ran_at and self.s.clock.now()
         if ok:
             h.k += 1
             h.ran_words.append(words(clause))
@@ -336,14 +341,18 @@ class Ears:
     async def _final(self, h: Heard, text: str, asked=()) -> None:
         try:
             async with self.lock:  # a step he started early finishes first
-                await self._decide(h, text, asked)
+                held = None if self._swallow(h, text) else await self._decide(h, text, asked)
+            if held:  # not finished: his rest may come
+                await asyncio.sleep(JOIN_S)
+                if self.h is h:
+                    await listen.give_up(self.s, held)
         except ValueError as exc:
             await self.s.emit("error", code="task", message=str(exc)[:300])
         finally:
             if not h.handed:  # only this utterance's own early answers
                 await h.early.drop()
 
-    async def _decide(self, h: Heard, text: str, asked=()) -> None:
+    async def _decide(self, h: Heard, text: str, asked=()) -> Request | None:
         s, waiting, said = self.s, self._waiting(h.uid), stop_words(text)
         if said in STOP and not (waiting and said in NO_WORDS):
             return await s.stop()
@@ -360,6 +369,8 @@ class Ears:
         if await s.resume.hear(text, lambda: self._local(h, parts)) is not None:  # "continue", "try again"
             return None
         earlier = None if asked else self._join(h, parts, waiting)
+        if (held := self._hold(h, text, parts, earlier, asked)) is not None:
+            return held
         if self._busy() or s.current is not None:
             await s.stop(False, replace=True)  # a new request replaces the one that is running
         # What he selected is not in a remembered run or a step the Mac finds alone: only Claude, asked with it.
@@ -368,6 +379,20 @@ class Ears:
             return None
         await self._claude(h, text, parts, asked, earlier)
         return None
+
+    def _swallow(self, h: Heard, text: str) -> bool:
+        """Only where or how, for the instant command before: nothing to run, Claude is not asked, and a next fragment still belongs to it."""
+        if listen.fragment(self.s, h.t0, self.ran_at, text):
+            self.ran_at = self.s.clock.now()
+            return True
+        return False
+
+    def _hold(self, h: Heard, text: str, parts: list[str], earlier: Request | None, asked) -> Request | None:
+        """A lead-in alone ("I need you to") waits JOIN_S for the rest: Claude would only ask back."""
+        if asked or (earlier and earlier.brain) or not listen.cut_off(text):
+            return None
+        self.s.claude_ask = listen.hold(self._tail(h, text, parts, earlier), self.s.clock.now())
+        return self.s.claude_ask
 
     def _answer(self, text: str) -> str | None:
         """Words while a question waits. A don't word answers it No; a command of his own, or a correction, then goes on; a yes never answers."""

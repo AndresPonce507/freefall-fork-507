@@ -492,7 +492,7 @@ class Session:
         """Run command lines found on the Mac, no model, as a task of their own. True when every line ran."""
         self.idle()
         t = self.tasks.add(text, activate=True)
-        self.telemetry and self.telemetry.event("task_start", task_id=t.id, mode=self.mode)  # so a failed step carries no earlier request
+        self.telemetry and self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=listen.kind_of(lines))  # a failed step carries no earlier request
         self.stopped.discard(t.id)
         self.current, self.last_run, self.claude_ask = t.id, [], None
         self.job = asyncio.create_task(self._job(t, self.run_lines(t, lines, None, table), quiet))

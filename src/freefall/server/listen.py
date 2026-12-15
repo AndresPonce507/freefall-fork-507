@@ -47,6 +47,7 @@ CLIENT_WORDS = {
     "open_not_found": "no app or folder by that name",
     "off_target_app": "this session only acts in its target app",
     "stale_target": "the screen changed; try again",
+    "no_effect": "the page did not move",
     "mode_unavailable": "that mode is not available",
     "guide_mode": 'Guide mode never acts, and "show me" only points: leave Guide mode or drop "show me" to run it',
 }
@@ -237,7 +238,7 @@ def not_done(result, failed: str | None, title: str) -> Problem:
 
 def ran_by(b) -> list[str]:
     """The lines a brain ran: sent, and not refused."""
-    return [m.command for m in b.timings if not m.extra.get("error") and m.extra.get("verdict") != "deny"]
+    return [m.command for m in getattr(b, "timings", ()) if not m.extra.get("error") and m.extra.get("verdict") != "deny"]
 
 
 @dataclass
@@ -287,6 +288,68 @@ def point_line(text: str, screen: Screen) -> str | None:
         return None
     n = int(re.search(r"#(\d+)", found.lines[0])[1])
     return f"point #{n} {quote(element_name(screen.table.elements[n]))}"
+
+
+# ------------------------------------------------------------------ words that only say where or how; a sentence not finished
+_NOUN = r"page|article|screen|document|site|p[aá]gina|art[ií]culo|pantalla|documento|sitio"
+_ON = r"(?:on|in|at|en)(?: (?:the|this|that|my|la|el|esta|este))?"  # also what is said so far: "on", "on the"
+_WHERE = rf"(?:{_ON} (?:{_NOUN})|(?:down|up|over) (?:there|here)|please|por favor)"
+_RUN = rf"{_WHERE}(?:[\s,]+{_WHERE})*"
+_TRAIL = re.compile(rf"[\s,]+(?:{_RUN}(?:[\s,]+{_ON})?|{_ON})[\s.!?]*$", re.IGNORECASE)
+_LEAD_IN = re.compile(r"(?:(?:okay|ok|so|um|uh|hey) )*(?:(?:i )?(?:need|want) you to|i(?: would| d)? like you to|(?:can|could|would) you|go ahead and|quiero que|necesito que|puedes|podr[ií]as|so)")
+
+
+def only_where(text: str) -> bool:
+    """"on the page", "a little bit", "por favor": words that say only where or how."""
+    return re.fullmatch(_RUN, " ".join(re.findall(r"\w+", instant.without_fillers(text.strip()))), re.IGNORECASE) is not None
+
+
+def without_where(text: str) -> str:
+    """"scroll down on the page" -> "scroll down": where or how, after a scroll or a zoom, is the same command."""
+    cut = _TRAIL.search(text)
+    clauses = reflex.clauses(text[: cut.start()]) if cut else []
+    last = instant.match(clauses[-1]) if clauses and instant.match(text) is None else None
+    return text[: cut.start()] if last and (last.kind == "scroll" or tuple(last.keys) in QUIET_KEYS) else text
+
+
+def instant_at(clause: str, s) -> float | None:
+    """When an instant command (never a `type`) is about to run, as the Mac's clock says; else None."""
+    intent = instant.match(clause, last_scroll=s.last_scroll, now=s.clock.now())
+    return s.clock.now() if intent and intent.kind != "type" else None
+
+
+def fragment(s, t0: float, ran_at: float | None, text: str) -> bool:
+    """He says only where or how, within JOIN_S of an instant command and with no Claude task since: it belongs to that command."""
+    return s.claude_ask is None and ran_at is not None and t0 - ran_at <= JOIN_S and only_where(text)
+
+
+def kind_of(lines: Sequence[str]) -> str:
+    """What a local run was, for the record: the first line's verb ("scroll", "press", "open"), never his words."""
+    verb = lines[0].partition(" ")[0] if lines else ""
+    return "click" if verb == "double" else verb
+
+
+def merge(earlier: str, own: str) -> str:
+    """His words after a pause go on from the request before; started over ("Scroll", then "Scroll down"), they replace it."""
+    before = words(earlier)
+    return own if words(own)[: len(before)] == before else f"{earlier} {own}"
+
+
+def cut_off(text: str) -> bool:
+    """Nothing but a lead-in ("I need you to", "okay so", "quiero que"): Claude could only ask back. Any other sentence goes on at once."""
+    return _LEAD_IN.fullmatch(" ".join(words(instant.without_fillers(text.strip())))) is not None
+
+
+def hold(text: str, now: float) -> Request:
+    """An unfinished sentence waits like a request that asked him something: his next words within JOIN_S go on from it."""
+    return Request(text, (), None, now, now, "asked")
+
+
+async def give_up(s, req: Request) -> None:
+    """Nothing came: one short sentence, and Claude is never asked."""
+    if s.claude_ask is req:
+        s.claude_ask = None
+        await s.emit("say", text=f"I only heard “{req.text[:80]}”. Say it again.")
 
 
 def remember(s, text: str, ran: Sequence[str], b) -> None:

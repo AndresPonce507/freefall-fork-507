@@ -27,12 +27,12 @@ from freefall.server.session import HEADER
 @pytest.mark.parametrize(
     "text, kind, extra",
     [
-        ("scroll down", "scroll", dict(dy=360)),
-        ("Scroll up 5", "scroll", dict(dy=-600)),
-        ("scroll down by 2 notches", "scroll", dict(dy=240)),
-        ("scroll down a bit", "scroll", dict(dy=120)),
-        ("scroll up a lot", "scroll", dict(dy=-960)),
-        ("please scroll down.", "scroll", dict(dy=360)),
+        ("scroll down", "scroll", dict(dy=960)),
+        ("Scroll up 5", "scroll", dict(dy=-1200)),
+        ("scroll down by 2 notches", "scroll", dict(dy=480)),
+        ("scroll down a bit", "scroll", dict(dy=240)),
+        ("scroll up a lot", "scroll", dict(dy=-1920)),
+        ("please scroll down.", "scroll", dict(dy=960)),
         ("next tab", "press", dict(keys=("control", "tab"))),
         ("go to the previous tab", "press", dict(keys=("control", "shift", "tab"))),
         ("zoom in", "press", dict(keys=("cmd", "="))),
@@ -151,7 +151,7 @@ def test_plan_lines_parse_and_pass_through_the_gate():
     for text in ["scroll down", "next tab", "zoom in", "press cmd+t", "type hi", "open Safari"]:
         lines += instant.plan(instant.match(text), 640, 400)
     assert lines == [
-        "scroll 320 200 0 360", "press control+tab", "press cmd+=", "press cmd+t", 'type "hi"', 'open "Safari"',
+        "scroll 320 200 0 960", "press control+tab", "press cmd+=", "press cmd+t", 'type "hi"', 'open "Safari"',
     ]
     for line in lines:
         assert isinstance(parse_line(line, width=640, height=400), Command)
@@ -165,7 +165,7 @@ def test_plan_lines_parse_and_pass_through_the_gate():
     with pytest.raises(instant.InstantError):
         instant.plan(click, 640, 400, (700, 20))
     # Scrolls land at the pointer when it is over the frame.
-    assert instant.plan(instant.match("scroll up"), 640, 400, (5, 6)) == ["scroll 5 6 0 -360"]
+    assert instant.plan(instant.match("scroll up"), 640, 400, (5, 6)) == ["scroll 5 6 0 -960"]
 
 
 def test_open_is_a_gated_command():
@@ -293,7 +293,7 @@ def test_done_check_scroll_down_text_to_posted_event_under_50_ms_no_network(monk
                 await send(ws, "input.text.append", text="scroll down")
                 c = (await until(ws, "computer.commands"))["cmds"][0]
                 to_command.append((time.perf_counter() - t0) * 1000)
-                assert c["line"] == "scroll 64 48 0 360" and c["mode"] == "dry-run"
+                assert c["line"] == "scroll 64 48 0 960" and c["mode"] == "dry-run"
                 await ack(ws, c)
                 report = await until(ws, "clock.report", cmd_id=c["cmd_id"])
                 to_ack.append((time.perf_counter() - t0) * 1000)
@@ -344,13 +344,13 @@ def test_again_repeats_the_last_scroll_and_click_uses_the_pointer(monkeypatch):
         async with client("drive") as (ws, s):
             await send(ws, "input.text.append", text="scroll down 2", pointer=dict(x=110, y=60))
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == "scroll 20 20 0 240" and c["mode"] == "drive"
+            assert c["line"] == "scroll 20 20 0 480" and c["mode"] == "drive"
             await ack(ws, c)
             await asyncio.wait_for(s.job, 1)
             # No pointer with this request (typed): the frame centre.
             await send(ws, "input.text.append", text="a little more")
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == "scroll 64 48 0 120"
+            assert c["line"] == "scroll 64 48 0 240"
             await ack(ws, c)
             await asyncio.wait_for(s.job, 1)
             # A typed "click" has no pointer: nothing is clicked.

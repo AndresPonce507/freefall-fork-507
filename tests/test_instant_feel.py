@@ -37,7 +37,7 @@ def test_scroll_down_runs_from_a_partial_before_the_sentence_is_final(monkeypatc
             await mac.speech("scroll down", final=True)
             await asyncio.sleep(0.3)
             ways = [int(x.split()[-1]) for x in mac.lines(start)]
-            assert sum(ways) == 360, f"the whole way is one scroll, a notch from the partial and the rest after: {ways}"
+            assert sum(ways) == 960, f"the whole way is one scroll, a notch from the partial and the rest after: {ways}"
 
     asyncio.run(run())
 

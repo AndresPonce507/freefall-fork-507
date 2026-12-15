@@ -4,6 +4,7 @@ Words go in as `input.speech`; what the Mac is told to do, and what Claude is as
 """
 
 import asyncio
+import json
 import os
 import time
 from pathlib import Path
@@ -23,7 +24,7 @@ from freefall.config import Config
 from freefall.elements import parse_table
 from freefall.providers.base import ProviderError
 from freefall.recipes import Recipes
-from freefall.server import listen
+from freefall.server import ears, listen
 from freefall.server.listen import Screen, harmless
 
 WORDS = "summarize this thread for Anna"
@@ -97,11 +98,11 @@ def test_a_step_that_ran_early_is_not_run_again_by_the_final_text(monkeypatch):
             await say(mac, "u1", "scroll down then scroll up")
             await wait_until(lambda: len(mac.lines(start)) == 1, what="the first clause to run from the partial")
             await asyncio.sleep(QUIET_FOR)
-            assert scrolls(mac, start) == ["360"], "the last clause must wait for the final text"
+            assert scrolls(mac, start) == ["960"], "the last clause must wait for the final text"
             await say(mac, "u1", "scroll down then scroll up", final=True)
             await wait_until(lambda: len(mac.lines(start)) == 2, what="the last clause after the final text")
             await asyncio.sleep(QUIET_FOR)
-            assert scrolls(mac, start) == ["360", "-360"] and not claude.asks
+            assert scrolls(mac, start) == ["960", "-960"] and not claude.asks
 
     asyncio.run(run())
 
@@ -266,12 +267,12 @@ def test_at_real_speed_a_scroll_starts_at_once_and_goes_no_further_than_he_said(
             start = mac.mark()
             await play(mac, "u1", little)
             await asyncio.sleep(0.8)
-            assert scrolls(mac, start) == ["120"], mac.lines(start)  # no word taken for the end of the sentence
+            assert scrolls(mac, start) == ["240"], mac.lines(start)  # no word taken for the end of the sentence
             assert claude.live == 0 and len({e.data["task_id"] for e in mac.events[start:] if e.kind == "task.updated"}) == 1
             start = mac.mark()
             await play(mac, "u2", plain)
             await asyncio.sleep(0.4)
-            assert scrolls(mac, start) == ["120", "240"], mac.lines(start)  # one scroll, 360 in all
+            assert scrolls(mac, start) == ["240", "720"], mac.lines(start)  # one scroll, 960 in all
             assert claude.live == 0 and not [e for e in mac.events[start:] if e.kind == "error"]
 
     asyncio.run(run())
@@ -329,7 +330,7 @@ def test_two_requests_one_after_the_other_never_share_what_ran(monkeypatch):
             await asyncio.sleep(1.0)
             await say(mac, "u2", "scroll up", final=True)
             await asyncio.sleep(1.5)
-            assert sum(int(w) for w in scrolls(mac, start)) == 0, mac.lines(start)  # down 360, up 360
+            assert sum(int(w) for w in scrolls(mac, start)) == 0, mac.lines(start)  # down 960, up 960
             assert not claude.seen, f"Claude was asked for an instant command: {claude.seen[:1]}"
             # A blank task he once did ("open Notes", "open Safari") does not take "open Gmail" for an app.
             for name in ("Notes", "Safari"):
@@ -421,7 +422,7 @@ def test_scroll_a_lot_waits_for_the_last_words(monkeypatch):
             start = mac.mark()
             await play(mac, "u1", heard)
             await asyncio.sleep(0.8)
-            assert sum(map(int, scrolls(mac, start))) == 960, mac.lines(start)  # the whole of "a lot", once
+            assert sum(map(int, scrolls(mac, start))) == 1920, mac.lines(start)  # the whole of "a lot", once
             assert not claude.asks and not [e for e in mac.events[start:] if e.kind == "error"]
 
     asyncio.run(run())
@@ -443,5 +444,73 @@ def test_open_unknown_name_goes_to_claude_once(monkeypatch):
             await say(mac, "u2", "Open Chrome.", final=True)
             await wait_until(lambda: mac.lines(start), what="the local open")
             assert mac.lines(start)[0] == 'open "Chrome"', "an everyday name for an installed app stays local"
+
+    asyncio.run(run())
+
+
+def test_the_end_of_a_sentence_after_an_instant_command_is_not_a_new_request(monkeypatch):
+    claude = Spy(delay_s=0.05)
+    use_claude(monkeypatch, claude)
+
+    async def run():
+        async with running_brain(log=True) as mac:
+            start = mac.mark()
+            await say(mac, "u1", "scroll down", final=True)
+            await wait_until(lambda: mac.lines(start), what="the scroll")
+            for i, rest in enumerate(("on the page", "en la página")):  # two in a row, a pause apart
+                await asyncio.sleep(1.0)
+                await say(mac, f"t{i}", rest)
+                await say(mac, f"t{i}", rest, final=True)
+            await say(mac, "u2", "scroll down")  # or one growing sentence
+            await asyncio.sleep(0.8)
+            await say(mac, "u2", "scroll down on the page", final=True)
+            await asyncio.sleep(QUIET_FOR)
+            assert scrolls(mac, start) == ["960", "240", "720"] and not claude.seen
+            runs = Path(os.environ["HOME"]) / "runs"
+            starts = [json.loads(x) for f in runs.glob("*.jsonl") for x in f.read_text().splitlines()]
+            assert [e.get("instant") for e in starts if e["type"] == "task_start"] == ["scroll"] * 3
+
+    asyncio.run(run())
+
+
+def test_a_real_request_right_after_an_instant_command_still_runs(monkeypatch):
+    claude = Spy(delay_s=0.05)
+    use_claude(monkeypatch, claude)
+
+    async def run():
+        async with running_brain() as mac:
+            await say(mac, "u1", "scroll down", final=True)
+            await wait_until(lambda: mac.lines(), what="the scroll")
+            await asyncio.sleep(0.6)
+            await say(mac, "u2", "on the page click Archive", final=True)
+            await wait_until(lambda: claude.seen, what="Claude asked for a request with a verb")
+            assert "on the page click Archive" in claude.seen[0]
+
+    asyncio.run(run())
+
+
+def test_an_unfinished_sentence_waits_for_the_rest(monkeypatch):
+    claude = Spy(delay_s=0.3)
+    use_claude(monkeypatch, claude)
+    monkeypatch.setattr(ears, "JOIN_S", 0.8)
+
+    async def run():
+        async with running_brain() as mac:
+            await say(mac, "u1", "I need you to", final=True)
+            await asyncio.sleep(QUIET_FOR)
+            await say(mac, "u2", "reply to Ana and say hi", final=True)
+            await wait_until(lambda: claude.seen, what="Claude asked for the whole sentence")
+            assert len(claude.seen) == 1 and "I need you to reply to Ana and say hi" in claude.seen[0]
+            await asyncio.sleep(0.5)  # that task is over
+            await say(mac, "u3", "put it in", final=True)  # a finished sentence ending on "in" goes on at once
+            await wait_until(lambda: len(claude.seen) == 2, what="Claude asked at once")
+            await asyncio.sleep(QUIET_FOR)
+            await say(mac, "u4", "put it in the folder", final=True)  # the rest joins it, and "put it in" is not said twice
+            await wait_until(lambda: len(claude.seen) == 3, what="Claude asked for the whole sentence")
+            assert "put it in put it in" not in claude.seen[2]
+            await asyncio.sleep(1.0)
+            await say(mac, "u5", "can you", final=True)
+            note = await mac.wait_for("say", what="one short sentence", within=2.0)
+            assert "can you" in note.data["text"] and len(claude.seen) == 3
 
     asyncio.run(run())

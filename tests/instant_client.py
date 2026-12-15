@@ -239,7 +239,7 @@ async def wait_until(test, *, what: str, within: float = 3.0):
 
 
 @asynccontextmanager
-async def running_brain():
+async def running_brain(log=False):
     """The real brain on a free port, HOME in a temporary folder, and a Mac client with a mail window on screen."""
     port = free_port()
     old_home = os.environ.get("HOME")
@@ -248,7 +248,8 @@ async def running_brain():
         os.environ["HOME"] = home
         # Config's data_dir default was fixed when it was imported, so it is set here, inside the temporary home.
         cfg = Config(
-            provider="claude-plan:claude-sonnet-5-5", decider="local", stt="fake:search", data_dir=str(Path(home) / ".freefall")
+            provider="claude-plan:claude-sonnet-5-5", decider="local", stt="fake:search", data_dir=str(Path(home) / ".freefall"),
+            log_sessions=log, runs_dir=str(Path(home) / "runs"),
         )
         brain = asyncio.create_task(serve("127.0.0.1", port, cfg))
         client = None

@@ -3,7 +3,7 @@
     open <app or folder>       -> open "<name>"
     open <site> | go to <site> -> open "https://..." (a short table of everyday sites)
     go to <address> [on chrome] -> open "https://<address>" (after open "Google Chrome" when a browser is named)
-    scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
+    scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 6 lines, default 4)
     next tab | previous tab    -> press control+tab | press control+shift+tab
     zoom in | zoom out         -> press cmd+= | press cmd+-
     press <key chord>          -> press <chord>
@@ -30,8 +30,8 @@ from .act.keys import parse_combo
 from .commands import MAX_TYPE_CHARS, quote
 
 REPEAT_WINDOW_S = 15.0
-NOTCH_PX = 120  # one scroll notch: 3 lines of 40 px in screenshot space
-DEFAULT_NOTCHES = 3
+NOTCH_PX = 240  # one scroll notch: 6 lines of 40 px in screenshot space, about a fifth of a browser page (5 lines moved 122 points, measured)
+DEFAULT_NOTCHES = 4  # about two thirds of a page
 MAX_NOTCHES = 30
 MAX_OPEN_CHARS = 60
 
