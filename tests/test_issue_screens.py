@@ -74,6 +74,7 @@ def test_only_the_newest_pictures_stay_and_fixed_ones_go(tmp_path, monkeypatch):
     for _ in range(44):
         t.event("provider_error", error="ProviderError: busy")
     t.event("interrupt", reason=GONE)
+    assert len(pictures()) == 40  # the writer is done: only the newest are left
     victim = tmp_path / "victim.jpg"
     victim.write_bytes(b"not his")
     issues.write(issues.default_path(), {"at": "2026-12-15T00:00:00Z", "kind": "refused", "why": "planted", "screen": str(victim)})

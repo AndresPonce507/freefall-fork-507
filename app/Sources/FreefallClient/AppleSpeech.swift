@@ -59,7 +59,8 @@ struct EarEnded: Error {}
 /// came after the last word delivered, so the first words of the next command are never lost.
 @available(macOS 26.0, *)
 final class AppleEar: Ear, @unchecked Sendable {
-    private static let keepBytes = 4 * 24_000 * 2
+    /// Sound kept for the next session: the longest wait for a word, plus 3 s for the recogniser's lag, the settle and the next session opening.
+    private static let keepBytes = Int((UtteranceText.openWait + 3) * 24_000) * 2
     /// Below this middle confidence over the whole sentence the recogniser is guessing (another language heard as English).
     static let minConfidence = 0.6
     /// A quiet end waits this long, at most, for its session to settle the last words and tell their confidence.

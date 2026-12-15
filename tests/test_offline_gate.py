@@ -69,9 +69,14 @@ def test_risky_button_names_ask():
                  "Vaciar papelera", "No guardar", "Clear chat", "Llamar", "Unsubscribe", "paperplane.fill",
                  "square.and.arrow.up", "xmark.bin", "Terminar sesión", "Close session", "End session", "Log me out", "Empty Recycle Bin",
                  "Empty the bin", "Empty Deleted Items", "Empty Junk", "Pedir ahora", "Reservación", "Booknow", "BOOKNOW", "sendmessage",
-                 "deleteaccount", "PAYNOW", "reservarahora", HEAD + " - Delete account"):
+                 "deleteaccount", "PAYNOW", "reservarahora", HEAD + " - Delete account",
+                 "Order for $12.99", "Place order", "Order now", "Submit order", "Realizar pedido", "Call Mom", "Agree and continue", "I agree",
+                 "Click to call", "Place your order", "Save and post", "Cerrar la sesión de tu cuenta", "Show API key", "Copy token", "Reveal secret key",
+                 "Export recovery key", "Mostrar clave", "View passkey"):
         for key in ("title", "label", "placeholder"):
             assert verdict("press #1", el(1, name=name, key=key)) == "confirm", name
+    for name in ("Order for $12.99", "Call Mom", "Order now and get free shipping"):  # a link may act too
+        assert verdict("press #1", el(1, role="AXLink", name=name)) == "confirm", name
     assert verdict("press #1", el(1, name=HEAD)) == "allow"  # the 60 characters the list shows are harmless; the hidden end is judged too
     assert verdict("press #1", el(1, name=None)) == "confirm"  # no name at all: it does not know
     assert verdict("press #1", el(1, role="AXRow", name="Delete")) == "confirm"  # a row named only that
@@ -87,6 +92,12 @@ def test_harmless_names_are_allowed():
         for role in ("AXRow", "AXCell", "AXStaticText"):  # opening a mail: a long text is content, not a control
             assert verdict("press #1", el(1, role=role, name=subject)) == "allow", subject
         assert verdict("press #1", el(1, role="AXLink", name="Refund policy")) == "confirm"  # a link may act
+    for name in ("Order restored after protests in Paris", "Supreme Court hears arguments over executive order on tariffs", "Find and Replace...",
+                 "Ukraine and Russia agree to a new ceasefire", "First phone call after the summit", "Order of the Phoenix trailer", "Order by date",
+                 "on-call", "Your order has shipped", "Home sales post biggest jump since 2020", "Fin de una era: se retira Lionel Messi",
+                 "Now That's What I Call Music 90s Mix", "Stocks end session higher", "How to end a therapy session"):  # an order or a call as a thing
+        assert verdict("press #1", el(1, role="AXLink", name=name)) == "allow", name
+        assert verdict(f'click 5 5 "{name}"', nolist=True) == "allow", name
 
 
 def test_a_read_word_is_judged_like_a_button_however_long_it_is():
@@ -433,10 +444,13 @@ def test_unnamed_unlisted_click_counts_down():
 
 def test_a_click_that_could_confirm_has_no_countdown_on_a_money_or_log_out_page():
     page = el(1, name="Search", x=10, y=10, w=50, h=20)
-    for title in ("Checkout - Shoes", "Payment - Acme", "Log out of Acme"):
-        for line in ("click 500 250", 'click 500 250 "Send"'):
-            assert (v := full(line, page, title=title)).action == "confirm" and not v.auto, (title, line)
-    assert full("click 500 250", page, title="News").auto  # an ordinary page still counts down
+    send = el(2, name="Send", x=100)
+    for title in ("Checkout - Shoes", "Payment - Acme", "Log out of Acme", "Trash", "Recently Deleted", "Papelera"):
+        for line in ("click 500 250", 'click 500 250 "Send"', "press #2"):
+            assert (v := full(line, page, send, title=title)).action == "confirm" and not v.auto, (title, line)
+    assert full("click 500 250", page, title="News").auto and full("press #2", page, send, title="News").auto  # an ordinary page still counts down
+    for title in ("Order of the Phoenix - Wikipedia", "Call of Duty", "Sign in - Google", "I agree: a blog"):  # not money, so it counts down too
+        assert full("click 500 250", page, title=title).auto, title
     for name in ("Reviews", "Back", "Product photo"):  # a shop page's own clicks run, whatever its title says
         assert verdict("press #1", el(1, name=name), title="Checkout our summer tips") == "allow", name
         assert verdict(f'click 5 5 "{name}"', page, title="Checkout our summer tips") == "allow", name

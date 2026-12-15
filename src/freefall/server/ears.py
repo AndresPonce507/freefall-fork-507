@@ -25,6 +25,7 @@ from .listen import (
     LIVE,
     NO_LEAD,
     NO_WORDS,
+    PARTIAL_STOP,
     PRESSY,
     PUMP_END_S,
     PUMP_S,
@@ -164,7 +165,7 @@ class Ears:
 
     def _stops(self, uid, text: str) -> bool:
         said = stop_words(text)
-        return said in STOP and (self._busy() or self.s.current is not None) and not (self._waiting(uid) and said in NO_WORDS)
+        return said in PARTIAL_STOP and (self._busy() or self.s.current is not None) and not (self._waiting(uid) and said in NO_WORDS)
 
     def _dont(self, uid, text: str) -> None:
         """A countdown runs out in seconds: his first "no" or "wait" answers it, finished or not."""

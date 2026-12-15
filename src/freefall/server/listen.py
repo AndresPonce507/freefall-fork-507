@@ -35,6 +35,7 @@ MAX_MENU = 400
 QUIET = frozenset({"scroll", "el_focus", "el_press", "open", "press"})
 QUIET_KEYS = frozenset({("control", "tab"), ("control", "shift", "tab"), ("cmd", "="), ("cmd", "-")})
 STOP = frozenset({"stop", "cancel", "wait", "never mind", "nevermind", "hold on", "hang on", "no", "para", "cancela", "espera"})
+PARTIAL_STOP = STOP - {"hold on", "hang on"}  # half heard they may begin "hold on to that thought": only the finished sentence stops
 NO_WORDS = frozenset({"no", "cancel", "wait", "hold on", "hang on", "don t", "cancela", "espera"})  # alone, while a question waits: they answer it No
 FIX_S = 6.0  # a correction after a task ended this recently still goes on with it
 STOP_LEAD = frozenset({"okay", "ok", "please", "um", "uh", "hey", "oh", "freefall", "eh", "este", "pues", "bueno", "o", "sea"})

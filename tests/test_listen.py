@@ -389,8 +389,16 @@ def test_a_stop_word_stops_from_the_partial_in_both_languages(monkeypatch):
                                    where=lambda d: d["label"] == "Paused", within=5.0)
                 assert claude.live == 0, word
                 await say(mac, f"s{n}", word, final=True)  # his final text is not a new request
+            await say(mac, "h1", WORDS, final=True)
+            await wait_until(lambda: claude.live == 1, what="Claude to be asked")
+            before = mac.mark()
+            await say(mac, "h2", "hold on")  # half heard it may begin "hold on to that thought"
             await asyncio.sleep(0.3)
-            assert len(claude.seen) == 7 and mac.lines(start) == []
+            assert not [e for e in mac.events[before:] if e.data.get("label") == "Paused"]
+            await say(mac, "h2", "hold on", final=True)  # the finished sentence stops it
+            await mac.wait_for("computer.label.updated", since=before, what="Paused", where=lambda d: d["label"] == "Paused", within=5.0)
+            await asyncio.sleep(0.3)
+            assert len(claude.seen) >= 8 and mac.lines(start) == []
 
     asyncio.run(run())
 

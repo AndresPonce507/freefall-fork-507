@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import FreefallClient
 
@@ -28,9 +29,6 @@ import Testing
         #expect(u.text.isEmpty)
         u.hear("click reply", final: false, at: 2.0)
         #expect(u.text == "click reply")
-        // A word that cannot end a sentence waits 1.5 s.
-        u.hear("click reply and", final: false, at: 3.0)
-        #expect(u.endIfQuiet(at: 4.49) == nil && u.endIfQuiet(at: 4.5) == "click reply and")
     }
 
     @Test func finishWithNothingSaidReportsNothing() {
@@ -48,5 +46,34 @@ import Testing
             u.hear("send a note and \(word)", final: false, at: 0)
             #expect(u.endIfQuiet(at: 1.0) == nil, "\(word)")
         }
+    }
+
+    /// Whether `words`, quiet for `wait` seconds, ends the utterance.
+    private func endsAt(_ words: String, after wait: TimeInterval) -> Bool {
+        var u = UtteranceText()
+        u.hear(words, final: false, at: 0)
+        return u.endIfQuiet(at: wait) != nil
+    }
+
+    @Test func anUnfinishedThoughtIsGivenTime() {
+        for words in ["I need you to", "Can you", "okay so", "Scroll", "quiero que", "abre el correo para", "I want", "I need you", "I want you"] {
+            #expect(!endsAt(words, after: 2.9) && endsAt(words, after: 3.0), "\(words)")
+        }
+        var u = UtteranceText()  // he finishes the sentence at 2.5 s: the new words get their own, shorter wait
+        u.hear("I need you to", final: false, at: 0)
+        u.hear("I need you to click reply", final: false, at: 2.5)
+        #expect(u.endIfQuiet(at: 3.5) == nil && u.endIfQuiet(at: 3.6) == "I need you to click reply")
+    }
+
+    @Test func aWholeCommandStillEndsQuickly() {
+        for words in ["scroll down", "next tab", "open Safari", "go back", "play", "scroll down please"] { #expect(endsAt(words, after: 0.7), "\(words)") }
+        let whole = ["click reply", "turn it on", "zoom in", "log in", "what is this", "close this", "look at this", "thank you", "here we go"]
+        for words in whole + ["turn it off por favor"] {  // whole with their last word: not 3 s
+            #expect(!endsAt(words, after: 1.0) && endsAt(words, after: 1.1), "\(words)")
+        }
+    }
+
+    @Test func stopWordsEndAtOnce() {
+        for words in ["stop", "No", "para", "cancela", "never mind", "stop please"] { #expect(endsAt(words, after: 0.5), "\(words)") }
     }
 }

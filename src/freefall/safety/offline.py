@@ -19,23 +19,27 @@ from ..elements import ACTIONABLE, EDITABLE, ElementTable
 from .addresses import plain_address
 from .words import (
     ASKS,
+    ASKS_YOU,
     AUTO,
     BINS,
     CANCELLED,
     CANCELS,
     CHAT,
-    CONTENT,
     ENDS,
-    FOREVER,
-    HELD,
+    LOG_VERBS,
     LOGOUTS,
+    PAGE,
     PLAIN,
-    PUSH,
+    REVEALS,
     RISKY,
     SEARCHY,
     SECRET,
-    SOFT,
+    SHOWN,
+    held,
+    is_content,
+    is_headline,
     norm,
+    nouns_in,
     words_of,
 )
 
@@ -65,8 +69,6 @@ LOCAL = re.compile(r"(?:localhost|127\.0\.0\.1)(?::\d{2,5})?/?", re.IGNORECASE) 
 BROWSERS = frozenset({"safari", "googlechrome", "chrome", "firefox", "arc", "microsoftedge", "bravebrowser", "brave", "opera", "vivaldi"})
 MAIL_FIELDS = frozenset({"to", "cc", "bcc", "subject", "body"})
 SIGN_IN = re.compile(r"\bsign\W*in\b")  # a sign-in button is not the word sign
-CURRENCY = re.compile(r"[$\u20ac\u00a3\u00a5]")
-LOG_VERBS = frozenset({"cerrar", "cierra", "cierre", "terminar", "termina", "finalizar", "close", "end"})  # "Cerrar la sesión": not next to each other
 AMOUNT = re.compile(r"[\d$\u20ac\u00a3\u00a5]|\b[a-z]\W+[a-z]\b", re.IGNORECASE)  # a figure, a currency sign, or "p a y"
 
 
@@ -105,10 +107,6 @@ def _lookalike(names: list[str]) -> bool:
     return any(c.isalpha() and not c.isascii() for n in names for c in norm(n))
 
 
-def _held(words: set[str], kinds: frozenset[str] = HELD) -> bool:
-    return bool((words | {w.removesuffix("s") for w in words}) & kinds)
-
-
 def _auto(names: list[str]) -> bool:
     """Only a plain send or delete of an everyday thing counts down; any other word in the name, or a figure, waits."""
     tokens = {t for n in names for t in re.findall(r"[a-z0-9]+", norm(n))}
@@ -118,22 +116,47 @@ def _auto(names: list[str]) -> bool:
 OCR_SWAPS = (str.maketrans("01|358", "ollesb"), str.maketrans("01|358", "oiiesb"))  # what the fast reader mixes up
 
 
+def _long_text(el: dict, name: str) -> bool:
+    """A long text is content, not a control: a row's words past three, a link's headline (a read word may be a button)."""
+    if el.get("role") == "AXLink":
+        return is_headline(name)
+    return el.get("role") in CONTENT_ROLES and el.get("read") is not True and not _short(name)
+
+
+def _readable(el: dict) -> list[str]:
+    labels = [n for n in _labels(el) if not _long_text(el, n)]
+    if el.get("read") is True:  # a misread "De1ete" is still Delete
+        labels += [n.translate(t) for n in labels if any(c.isalpha() for c in n) for t in OCR_SWAPS]
+    return labels
+
+
+def _session_out(words: set[str], names: list[str]) -> bool:
+    """"Close session" and "Cerrar la sesión de tu cuenta" log out; "Stocks end session higher" is a headline."""
+    first = lambda n: next(iter(re.findall(r"[a-z0-9]+", norm(n))), "")
+    shaped = any(_short(n) or first(n) in LOG_VERBS for n in names) or words & ASKS_YOU  # or it talks to him: "close the session here"
+    return bool(words & {"sesion", "session"} and words & LOG_VERBS and shaped)
+
+
+def _by_words(el: dict, labels: list[str], ids: list[str]) -> Verdict | None:
+    read = lambda names: [SIGN_IN.sub("signin", norm(n)) for n in names]
+    words = words_of(read(labels + ids))
+    acts = words - set().union(*map(nouns_in, labels)) | words_of(read(ids))  # "executive order" is a thing; an id is never a sentence
+    if acts & RISKY or (words & CANCELS and words & CANCELLED) or "empty" in words and words & BINS:
+        return _ask("its name says it could send, pay, delete or confirm", _auto(labels + ids))
+    if words & LOGOUTS or _session_out(words, labels + ids) or el.get("role") == "AXMenuItem" and words & ENDS:
+        return _ask("it logs out, restarts, shuts down or empties the trash")
+    if words & REVEALS and held(words, SHOWN):
+        return _ask("it shows, copies or exports a password, key or token")
+    return None
+
+
 def _judge(el: dict, named: bool = True) -> Verdict | None:
     if named and not _labels(el):
         return _ask("it has no name, so it cannot be told what it does")
-    content = el.get("role") in CONTENT_ROLES and el.get("read") is not True  # a read word may be a button
-    labels = [n for n in _labels(el) if not content or _short(n)]
-    names = labels + _strings(el, ("id",))
-    if el.get("read") is True:  # a misread "De1ete" is still Delete
-        names += [n.translate(t) for n in names if any(c.isalpha() for c in n) for t in OCR_SWAPS]
-    if _lookalike(names):
+    labels, ids = _readable(el), _strings(el, ("id",))
+    if _lookalike(labels + ids):
         return _ask("its name has letters the guard cannot read, so it may not say what it does")
-    words = words_of([SIGN_IN.sub("signin", norm(n)) for n in names])
-    if words & RISKY or (words & CANCELS and words & CANCELLED) or "empty" in words and words & BINS:
-        return _ask("its name says it could send, pay, delete or confirm", _auto(names))
-    if words & LOGOUTS or words & {"sesion", "session"} and words & LOG_VERBS or el.get("role") == "AXMenuItem" and words & ENDS:
-        return _ask("it logs out, restarts, shuts down or empties the trash")
-    return None
+    return _by_words(el, labels, ids)
 
 
 def _stacked(el: dict, table: ElementTable | None) -> list[dict]:
@@ -183,18 +206,11 @@ def _listed(hits: list[dict], table: ElementTable | None) -> Verdict:
     return next((v for el in _smallest(hits) if (v := _judged(el, table, named=False))), _allow())
 
 
-def _content(name: str) -> bool:
-    """A headline or video title: a content word, and no risky word but one a title often holds."""
-    words = words_of([name])
-    return (bool(words & CONTENT) and not _held(words - SOFT) and not words & (AUTO | CANCELS | FOREVER | PUSH)
-            and not CURRENCY.search(name))
-
-
 def _at(table: ElementTable | None, x: int, y: int, name: str | None = None, auto: bool = False) -> Verdict:
     """A click's verdict: the listed element decides; the name Claude gave (stricter, as a menu item) only adds caution,
     and stands in for a listed element with no name."""
     hits = [e for e in _hits(table, x, y) if not name or _labels(e)]
-    given = _judge({"role": "AXMenuItem", "title": name, "read": True}) if name and not _content(name) else None
+    given = _judge({"role": "AXMenuItem", "title": name, "read": True}) if name and not is_content(name) else None
     if not hits:
         reason = "nothing listed at that point, so it cannot be told what is there"
         return given or (_allow() if name else _ask(reason, auto))
@@ -258,7 +274,9 @@ def _is_search(el: dict) -> bool:
 
 
 def _on_element(cmd: Command, app, table, after) -> Verdict:
-    return _judged(cmd.args.get("element") or {}, table) or _allow()
+    v = _judged(cmd.args.get("element") or {}, table) or _allow()
+    v.auto = v.auto and not _holds([], app, table)  # a send or delete on a money, booking or log-out page waits for his Yes
+    return v
 
 
 def _on_click(cmd: Command, app, table, after) -> Verdict:
@@ -278,10 +296,10 @@ def _on_mouse_hold(cmd: Command, app, table, after) -> Verdict:
 
 
 def _holds(fields: list[dict | None], app: str | None, table: ElementTable | None) -> bool:
-    """Money, a secret or a log-out in the field, the click name, the app or the page's own title: Return waits for him."""
+    """Money, a secret or a log-out in the field, the click name or the app, or money, booking, log-out or trash in the page's title: it waits for him."""
     texts = [t for f in fields if f for t in _strings(f, (*LABELS, "id", "value"))] + [app or ""]
-    title = table is not None and _held(words_of([table.title]), HELD - SECRET)  # an empty list is falsy, its title still counts
-    return _held(words_of(texts)) or title or any(f and _secret(f) for f in fields)  # but a title holds money words, no secret one
+    title = table is not None and held(words_of([table.title]), PAGE)  # an empty list is falsy, its title still counts
+    return held(words_of(texts)) or title or any(f and _secret(f) for f in fields)  # but a title holds money, booking, log-out and trash words only
 
 
 def _return_verdict(field: dict | None, app: str | None, why: str = "Return can send or confirm",
