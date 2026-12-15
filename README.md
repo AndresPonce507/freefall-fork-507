@@ -30,14 +30,14 @@ Freefall is a voice and screen agent for macOS that thinks with your Claude plan
 - **Web pages.** It reads a page's buttons again when the first look finds none, and ordinary link clicks run with no question.
 - **A 4 second countdown for sends and deletes.** They go ahead unless you press Stop or Esc, or say "stop". Payments, log-outs and passwords are meant to wait for your Yes.
 - **Corrections.** "No, the other one" changes the task that is running.
-- **A problem list.** `freefall issues` shows what failed and why. It is kept only on your Mac.
+- **A problem list.** `freefall issues` shows what failed, why, and a picture of the screen at that moment. It is kept only on your Mac.
 - **Live mode is gone.**
 
 ### Known problems
 
 This is early software that controls your Mac. Watch it, and do not use it on banking, payment or booking pages.
 
-- Links and headlines with very long names (over 60 letters) often cannot be clicked by name. A fix is on its way.
+- It can still misread a page or a request. Say "stop" or press Esc twice, and `freefall issues` shows why it failed.
 - Text Freefall types for you is kept in the local records in `~/.freefall`, on your Mac only. Do not dictate passwords or card numbers.
 
 ### Help fix it
