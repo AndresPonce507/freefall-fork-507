@@ -37,8 +37,12 @@ Freefall is a voice and screen agent for macOS that thinks with your Claude plan
 
 This is early software that controls your Mac. Watch it, and do not use it on banking, payment or booking pages.
 
-- Some names that should wait for your Yes still get the 4 second countdown, for example "Enviar transferencia", "Share access" and "Empty the Trash". A fix is being tested.
-- Text you ask it to type, such as a card number or a password, can end up in the local logs in `~/.freefall`. Do not dictate secrets.
+- Links and headlines with very long names (over 60 letters) often cannot be clicked by name. A fix is on its way.
+- Text Freefall types for you is kept in the local records in `~/.freefall`, on your Mac only. Do not dictate passwords or card numbers.
+
+### Help fix it
+
+Fixes are welcome. Fork this repository, make your change on a branch, run `make test`, and open a pull request here. Found a bug but do not code? Open an issue and say what you asked, what happened and which app was in front. `freefall issues` shows the reason; remove anything private before you paste it.
 
 ## Try it in 60 seconds
 
