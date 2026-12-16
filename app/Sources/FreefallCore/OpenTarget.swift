@@ -103,7 +103,7 @@ public enum OpenTarget: Equatable, Sendable {
     static let aliases: [String: String] = {
         var a = ["vs code": "Visual Studio Code", "vscode": "Visual Studio Code", "code": "Visual Studio Code",
                  "settings": "System Settings", "system preferences": "System Settings", "imessage": "Messages",
-                 "texts": "Messages", "itunes": "Music", "mensajes": "Messages", "correo": "Mail", "notas": "Notes",
+                 "texts": "Messages", "itunes": "Music", "apple music": "Music", "mensajes": "Messages", "correo": "Mail", "notas": "Notes",
                  "calendario": "Calendar", "contactos": "Contacts", "mapas": "Maps"]
         for m in ["word", "excel", "powerpoint", "outlook", "teams", "onenote"] { a[m] = "Microsoft " + m }
         return a
@@ -181,13 +181,14 @@ public enum OpenTarget: Equatable, Sendable {
             return isFolder(path) ? .folder(path: path) : doc(path).map { OpenTarget.document(path: $0) }
         }
         let low = n.lowercased()
-        if let sub = folders[low] {
+        lazy var paths = installedApps(home: home, list: list)  // read only when the name is not a plain folder
+        func appName(_ p: String) -> String { String(p.split(separator: "/").last!.dropLast(4)) }
+        // "music" is the Music app when it is installed; the folder is "~/Music" ("music folder").
+        if let sub = folders[low], !(low == "music" && paths.contains { appName($0) == "Music" }) {
             let path = sub.hasPrefix("/") ? sub : sub.isEmpty ? home : home + "/" + sub
             if isFolder(path) { return .folder(path: path) }
         }
         guard !n.contains("/") else { return nil }
-        let paths = installedApps(home: home, list: list)
-        func appName(_ p: String) -> String { String(p.split(separator: "/").last!.dropLast(4)) }
         guard let hit = pick(n, among: paths.map(appName)) else { return nil }
         return paths.first { appName($0) == hit }.map { .app(path: $0) }
     }

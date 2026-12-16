@@ -12,6 +12,7 @@ import Foundation
 ///                                                         ax.elements table)
 ///     open "Safari" | open "Downloads"   (open an app or a folder, see OpenTarget)
 ///     find file "invoice" | menu "File > Export as PDF…"   (a home-folder search; a menu item by its path)
+///     readback                                           (the draft in his field is spoken here; changes nothing)
 ///     point X Y ["label"] | point #N ["label"]           (show, never act)
 ///     circle X Y R    arrow X1 Y1 X2 Y2    highlight X Y W H    clear
 ///                                                         (overlay ink; `ink `
@@ -54,6 +55,8 @@ public enum Command: Equatable, Sendable {
     case menuRun(spec: String)
     /// `select "text"` / `select last "text"`: pick that text in the focused field; only a single match, or only the end of the field when `last`. Moves no input.
     case selectText(text: String, last: Bool)
+    /// `readback`: the focused field's draft is spoken on this Mac. Reads only; its text goes to no engine.
+    case readBack
     /// Guide: fly the pointer overlay to a place and show a label. Never acts.
     case pointAt(x: Int, y: Int, label: String)
     case pointElement(n: Int, label: String)
@@ -116,6 +119,7 @@ public enum Command: Equatable, Sendable {
         case .findFile: return "find"
         case .menuRun: return "menu"
         case .selectText: return "select"
+        case .readBack: return "readback"
         case .pointAt, .pointElement: return "point"
         case .circle: return "circle"
         case .arrow: return "arrow"
@@ -176,7 +180,7 @@ public enum CommandParser {
         "move": readMove, "double": readMove, "click": readClick, "drag": readDrag, "scroll": readScroll,
         "inspect": readInspect, "press": readPress, "focus": element, "hold": readHold, "release": readHold,
         "wait": readWait, "task": readTask, "point": readPoint, "ink": readInk,
-        "circle": readShape, "arrow": readShape, "highlight": readShape, "clear": readClear,
+        "circle": readShape, "arrow": readShape, "highlight": readShape, "clear": readClear, "readback": readReadBack,
         "type": readType, "find": readReach, "menu": readReach, "select": readReach,
         "say": text { .say(text: $0) }, "done": text { .done(text: $0) }, "note": text { .note(text: $0) },
         "open": text({ .open(target: $0) }, problem: openProblem),

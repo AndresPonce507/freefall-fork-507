@@ -475,7 +475,7 @@ def test_open_unknown_name_goes_to_claude_once(monkeypatch):
     async def run():
         async with running_brain() as mac:
             start = mac.mark()
-            await play(mac, "u1", [(0, "Open", False), (400, "Open ESPN", False), (1300, "Open ESPN.", True)])
+            await play(mac, "u1", [(0, "Open", False), (400, "Open Quuxly", False), (1300, "Open Quuxly.", True)])
             await wait_until(lambda: claude.asks, what="Claude to get the request")
             await asyncio.sleep(QUIET_FOR)
             assert [x for x in mac.lines(start) if x.startswith("open ")] == [], "no local try of a name no app has"

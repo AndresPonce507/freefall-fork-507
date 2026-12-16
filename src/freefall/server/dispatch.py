@@ -250,7 +250,8 @@ def field_of(cmd, seen: dict) -> dict[str, str] | None:
 
 
 DOING = {"press": "Pressing", "el_press": "Pressing", "click": "Clicking", "type": "Typing", "el_type": "Typing in", "el_focus": "Going to",
-         "scroll": "Scrolling", "open": "Opening", "menu": "Choosing", "find": "Finding", "select": "Selecting", "drag": "Dragging"}
+         "scroll": "Scrolling", "open": "Opening", "menu": "Choosing", "find": "Finding", "select": "Selecting", "drag": "Dragging",
+         "readback": "Reading it back"}
 
 
 def step_detail(cmd) -> str:

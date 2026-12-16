@@ -21,4 +21,4 @@ def password_app(app: str | None, names: Sequence[str] = PASSWORD_APPS) -> bool:
 def vault_verdict(cmd: Command, app: str | None, after: Command | None = None) -> Verdict | None:
     """A step (or a click on a name not yet bound) while a password store is in front, or just after an open of one, is refused; opening another app is the way out."""
     near = (app, after.args["text"] if after is not None and after.verb == "open" else None)  # an open just before: not yet known to be in front
-    return Verdict("deny", "a password app is in front") if cmd.verb in MUTATING - {"open"} | {"named", "select"} and any(password_app(a, VAULT_APPS) for a in near) else None
+    return Verdict("deny", "a password app is in front") if cmd.verb in MUTATING - {"open"} | {"named", "select", "readback"} and any(password_app(a, VAULT_APPS) for a in near) else None

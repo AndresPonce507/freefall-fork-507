@@ -18,10 +18,8 @@ extension ClientSession {
         let ticket = generation
         let mapping = cmd.frame_seq.flatMap { frames[$0] } ?? latest
         let parsed = CommandParser.parse(cmd.line, width: mapping?.shotW, height: mapping?.shotH)
-        guard let p = parsed, let command = p.command else {
-            var reason = "unparsed"
-            if case .rejected(let r)? = parsed?.result { reason = r }
-            finish(cmd, ExecOutcome(ok: false, error: "bad_command: \(reason)", via: "none"))
+        guard let command = parsed?.command else {
+            finish(cmd, ExecOutcome(ok: false, error: "bad_command: \(Self.rejection(parsed))", via: "none"))
             return
         }
         if command.element != nil {
@@ -32,6 +30,7 @@ extension ClientSession {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }
+        if runReadBack(cmd, command, backend) { return }
         // Never block the serial input queue (and therefore Stop) on a wait.
         if case .wait(let ms) = command {
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms)) { [weak self] in
@@ -71,6 +70,18 @@ extension ClientSession {
         } else {
             run()
         }
+    }
+
+    static func rejection(_ line: ParsedLine?) -> String {
+        if case .rejected(let r)? = line?.result { return r }
+        return "unparsed"
+    }
+
+    /// `readback` is spoken here on the main queue, where the read-back memory lives. Guide never acts, so it keeps the executor's refusal.
+    func runReadBack(_ cmd: WireCommand, _ command: Command, _ backend: Executor) -> Bool {
+        guard case .readBack = command, backend.mode != .guide else { return false }
+        finish(cmd, readBackDraft())
+        return true
     }
 
     /// The screen changed around the point a command was aimed at since its picture. A scroll aims at no button, and the page is

@@ -23,6 +23,7 @@ One command per line; a line is executed as soon as its newline arrives.
                                        paths; a menu item pressed by its path, never clicked)
     select "text" | select last "text"   (the Mac picks that text in the focused field, so the next type replaces it:
                                        the one place it stands, or the end of the field; the step fails if the app ignores it)
+    readback                                         (the Mac reads the draft in his focused field aloud; changes nothing)
     point X Y ["label"] | point #N ["label"]        (Guide: show, never act)
     circle X Y R    arrow X1 Y1 X2 Y2    highlight X Y W H    clear
                                                     (ink on the overlay; an

@@ -33,6 +33,25 @@ import Testing
         #expect(resolve("chrome desktop app") == "Google Chrome")
     }
 
+    @Test func musicIsTheAppUnlessItIsNotInstalled() {
+        func target(_ n: String, _ list: [String: [String]]) -> OpenTarget? {
+            OpenTarget.resolve(n, home: home, isFolder: { $0 == "/Homes/me/Music" }, list: { list[$0] ?? [] })
+        }
+        let withMusic = ["/System/Applications": ["Music.app"]]
+        #expect(target("music", withMusic) == .app(path: "/System/Applications/Music.app"))
+        #expect(target("apple music", withMusic) == .app(path: "/System/Applications/Music.app"))
+        #expect(target("music", [:]) == .folder(path: "/Homes/me/Music"))  // no Music.app: the folder, as before
+        #expect(target("~/Music", withMusic) == .folder(path: "/Homes/me/Music"))  // "music folder" says the path
+    }
+
+    @Test func aPlainFolderNameListsNoAppFolder() {
+        var listed: [String] = []
+        let target = OpenTarget.resolve("downloads", home: home, isFolder: { $0 == "/Homes/me/Downloads" }, list: { listed.append($0); return [] })
+        #expect(target == .folder(path: "/Homes/me/Downloads") && listed.isEmpty)
+        let apps = OpenTarget.resolve("downloads", home: home, isFolder: { _ in false }, list: { $0 == "/Applications" ? ["Downloads.app"] : [] })
+        #expect(apps == .app(path: "/Applications/Downloads.app"))  // no such folder: the apps are tried
+    }
+
     @Test func tiesFindNoneAndExactWins() {
         #expect(resolve("google") == nil)  // Chrome and Drive fit equally
         #expect(resolve("notes") == "Notes")  // exact beats OneNote-style matches

@@ -29,13 +29,16 @@ HINTS: tuple[Hint, ...] = (
     Hint(
         apps=("calendar",),
         bundles=("com.apple.iCal",),
-        lines=("cmd+n adds a new event",),
+        lines=(
+            "cmd+n adds a new event",
+            "a new event's title takes plain words like \"Lunch tomorrow at 1pm\" and fills in the time",
+        ),
     ),
     Hint(
         apps=("notes",),
         bundles=("com.apple.Notes",),
         lines=(
-            "cmd+n starts a new note",
+            "cmd+n starts a new note; cmd+down jumps to the end of the open note",
             "cmd+option+f searches all notes",
             "return in the notes list starts typing in the selected note",
         ),
@@ -43,12 +46,57 @@ HINTS: tuple[Hint, ...] = (
     Hint(
         apps=("reminders",),
         bundles=("com.apple.reminders",),
-        lines=("cmd+n starts a new reminder", "cmd+shift+n starts a new list"),
+        lines=(
+            "cmd+n starts a new reminder",
+            "cmd+shift+n starts a new list",
+            "cmd+i shows the selected reminder's details (date and time)",
+        ),
     ),
     Hint(
         apps=("finder",),
         bundles=("com.apple.finder",),
-        lines=("cmd+shift+n makes a new folder",),
+        lines=(
+            "cmd+shift+n makes a new folder; return renames the selected item",
+            "to move an item: cmd+c on it, then cmd+option+v in the target folder (do not drag)",
+            "cmd+shift+g goes to a folder path",
+        ),
+    ),
+    Hint(
+        apps=("keynote",),
+        bundles=("com.apple.iWork.Keynote",),
+        lines=("cmd+shift+n adds a new slide", "cmd+option+p plays the slideshow; escape ends it"),
+    ),
+    Hint(
+        apps=("numbers",),
+        bundles=("com.apple.iWork.Numbers",),
+        lines=("tab moves to the next cell on the right", "menu \"Insert > Chart\" adds a chart"),
+    ),
+    Hint(
+        apps=("photos",),
+        bundles=("com.apple.Photos",),
+        lines=(
+            "cmd+f searches the library",
+            "return edits the selected photo, and return again is Done",
+            "cmd+c copies the selected photo",
+        ),
+    ),
+    Hint(
+        apps=("preview",),
+        bundles=("com.apple.Preview",),
+        lines=(
+            "cmd+f opens the find bar, which shows how many matches there are; return goes to the next",
+            "cmd+shift+a shows the markup toolbar",
+        ),
+    ),
+    Hint(
+        apps=("messages",),
+        bundles=("com.apple.MobileSMS",),
+        lines=("cmd+n starts a new message", "cmd+f searches the conversations", "cmd+v pastes a copied photo"),
+    ),
+    Hint(
+        apps=("code", "visual studio code"),
+        bundles=("com.microsoft.VSCode",),
+        lines=("cmd+p opens a file by name", "cmd+shift+p opens the command palette", "ctrl+backtick shows the terminal"),
     ),
     Hint(
         apps=("slack",),
@@ -82,6 +130,29 @@ HINTS: tuple[Hint, ...] = (
     Hint(
         sites=("gmail",),
         lines=("press the Send button to send the email",),
+    ),
+    Hint(
+        sites=("google slides",),
+        lines=(
+            "press the Slide menu, then New slide, to add a slide; cmd+m would minimize Chrome",
+            "cmd+return presents; escape ends it",
+        ),
+    ),
+    Hint(
+        sites=("google sheets",),
+        lines=(
+            "option+/ searches the menus by name",
+            "to go to a cell, press the Name box left of the formula bar, type B7, press return",
+            "cmd+shift+v pastes values only",
+        ),
+    ),
+    Hint(
+        sites=("youtube",),
+        lines=(
+            "k plays or pauses; j goes back 10 s, l ahead 10 s",
+            "f full screen; m mutes",
+            "shift+n plays the next video",
+        ),
     ),
     Hint(
         sites=("whatsapp",),

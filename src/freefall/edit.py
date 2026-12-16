@@ -1,4 +1,4 @@
-"""Edit by voice: "change Tuesday to Wednesday", "scratch that", "no I meant Saturday".
+"""Edit by voice: "change Tuesday to Wednesday", "scratch that", "no I meant Saturday"; and "read it back".
 
 A change is a word picked in the field he is in and typed over: `select "Tuesday"` then `type "Wednesday"`. A scratch or a fix is for the
 piece typed last (the newest line the Mac did, within FOR_S): `select last "piece"` takes it only while the field still ends with it, then it is
@@ -16,6 +16,7 @@ _WORDS = r"([\w'’:.-]+(?:\s+[\w'’:.-]+){0,2})"
 _CHANGE = re.compile(rf"^(?:(?:change|replace)\s+{_WORDS}\s+(?:to|with|by)|(?:cambia|cambiar|reemplaza|reemplazar)\s+{_WORDS}\s+(?:por|con))\s+{_WORDS}$", re.IGNORECASE)
 _NOT_A_WORD = re.compile(r"^(?:the|a|an|my|your|his|her|this|that|it|these|those|el|la|los|las|mi|tu|este|esta)\b|\b(?:and|then|in|on|into|for|from|at|about|so|if|y|en)\b", re.IGNORECASE)
 _SCRATCH = re.compile(r"^(?:(?:scratch|strike|erase|delete)\s+that|(?:borra|elimina|quita)\s+eso)$", re.IGNORECASE)
+_READ_BACK = re.compile(r"^(?:read\s+(?:it|my\s+draft|the\s+draft)\s+back|lee(?:me)?lo)$", re.IGNORECASE)  # accents are folded away: léelo
 _MEANT = re.compile(r"^(?:no[,\s]+(?:wait|i\s+meant?|i\s+mean|digo|perd[oó]n)|i\s+meant?|quise\s+decir|digo)[,:\s]+(.{1,60})$", re.IGNORECASE)
 
 
@@ -26,6 +27,11 @@ def change(text: str) -> tuple[str, str] | None:
     if not old or _NOT_A_WORD.search(old) or _NOT_A_WORD.search(new) or old.lower() == new.lower():
         return None
     return old, new
+
+
+def reads_back(text: str) -> bool:
+    """Only the whole sentence: "read it back to Ana" or "léelo y envíalo" is a task for Claude."""
+    return _READ_BACK.match(text) is not None
 
 
 def fix(text: str, acted: Sequence[tuple[float, str, str]], now: float):

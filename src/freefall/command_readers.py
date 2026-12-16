@@ -326,8 +326,9 @@ def _read_shape(c: Line) -> Parsed | None:
     return c.bad(need) if v is None or len(tokens) != count else shape(c, v)
 
 
-def _read_clear(c: Line) -> Parsed | None:
-    return c.ok("clear", {}) if not c.rest else None
+def _read_bare(c: Line) -> Parsed | None:
+    """`clear` and `readback` (the Mac reads the draft in his field aloud): a verb with nothing after it."""
+    return c.ok(c.verb, {}) if not c.rest else None
 
 
 def _read_ink(c: Line) -> Parsed | None:
@@ -494,6 +495,6 @@ READERS: dict[str, Callable[[Line], Parsed | None]] = {
     "hold": _read_hold, "release": _read_hold, "wait": _read_wait, "find": _read_reach, "menu": _read_reach, "select": _read_reach, "task": _read_task,
     "type": _read_type, "say": _read_text, "done": _read_text, "note": _read_text, "open": _read_text,
     "point": _read_point, "ink": _read_ink, "circle": _read_shape, "arrow": _read_shape,
-    "highlight": _read_shape, "clear": _read_clear,
+    "highlight": _read_shape, "clear": _read_bare, "readback": _read_bare,
 }
 VERBS = set(READERS)

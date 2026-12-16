@@ -264,6 +264,12 @@ def _is_search(el: dict, app: str | None = None) -> bool:
     return bool(named) and not words_of(every) & NOT_SEARCH and not lookalike(every)  # "sеnd" with a Cyrillic е is not told apart
 
 
+def readback_verdict(cmd: Command, table: ElementTable | None) -> Verdict | None:
+    """Reading the draft aloud: never a secure field or a field named for a secret (a card number, a code, a password)."""
+    focus = _focused(table) if cmd.verb == "readback" else None
+    return Verdict("deny", "a private field is focused") if focus and _secret(focus) else None
+
+
 def _on_element(cmd: Command, app, table, after) -> Verdict:
     v = _judged(cmd.args.get("element") or {}, table) or _settings(app, table) or _allow()
     v.auto = v.auto and not _holds([], app, table)  # a send or delete on a money, booking or log-out page waits for his Yes

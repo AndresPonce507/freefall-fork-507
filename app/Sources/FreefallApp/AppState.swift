@@ -519,6 +519,7 @@ extension Step {
         case .say(let t): return "Said \"\(t)\""
         case .done(let t): return t.isEmpty ? "Done" : t
         case .inspect: return "Looked closer"
+        case .readBack: return "Read the draft back"
         case .pressElement: return "Pressed"
         case .typeElement(_, let t): return "Typed \"\(t)\""
         case .focusElement: return "Focused"

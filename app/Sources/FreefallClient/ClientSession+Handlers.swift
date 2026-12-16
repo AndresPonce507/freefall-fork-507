@@ -90,6 +90,7 @@ extension ClientSession {
                 if let note { tones(note) }
             }
             events.task(t)
+            if t.state == "done", !t.ignored { readBackEdit() }
         }
     }
 
@@ -153,5 +154,32 @@ extension ClientSession {
         overlay?.model.say(text)
         if !stopped { speaker?.speak(text); cues.spoke() }
         events.say(text)
+    }
+
+    /// `readback`: the draft in his focused field is spoken here, with the window's name first. Only its length goes back to the engine.
+    /// A password app or a secure field is refused; no text field, or no voice, leaves it to the old way (Claude reads the screen).
+    func readBackDraft() -> ExecOutcome {
+        guard let app = front.resolve(), !Selection.isPasswordApp(app.name, front.passwordApps) else {
+            return ExecOutcome(ok: false, error: "readback_refused: a password app is in front", via: "none")
+        }
+        let field = readBack.field(app.pid)
+        if field.secure { return ExecOutcome(ok: false, error: "readback_refused: a password field is focused", via: "none") }
+        guard let speaker, let draft = field.text, !draft.isEmpty else {
+            return ExecOutcome(ok: false, error: "readback_no_text: nothing to read aloud here", via: "none")
+        }
+        speaker.speak("To \(front.readTitle(app) ?? app.name):")
+        speaker.speak(ReadBack.whole(draft))
+        cues.spoke()
+        readBack.remember(pid: app.pid, field: field, draft: draft)
+        return ExecOutcome(ok: true, via: "ax-read", postedAt: clock.now(), observed: ["read": "\(draft.count) characters"])
+    }
+
+    /// A request ended: if he just heard this draft, only the sentence that changed is spoken.
+    func readBackEdit() {
+        guard !stopped, let speaker, let app = front.resolve(), readBack.armed(pid: app.pid), !Selection.isPasswordApp(app.name, front.passwordApps) else { return }
+        let field = readBack.field(app.pid)
+        guard !field.secure, let draft = field.text, let line = readBack.afterEdit(pid: app.pid, field: field, draft: draft) else { return }
+        speaker.speak(line)
+        cues.spoke()
     }
 }

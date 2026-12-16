@@ -16,6 +16,8 @@ ENDED = {
 CLIENT_WORDS = {
     "open_not_found": "no app or folder by that name",
     "select_failed": "that text cannot be selected there",
+    "readback_no_text": "there is no draft to read here",
+    "readback_refused": "I do not read a password or a private field aloud",
     "off_target_app": "this session only acts in its target app",
     "stale_target": "the screen changed; try again",
     "no_effect": "the page did not move",

@@ -166,6 +166,8 @@ extension CommandParser {
 
     static func readClear(_ l: Line) -> ParsedLine? { l.rest.isEmpty ? l.ok(.clearInk) : nil }
 
+    static func readReadBack(_ l: Line) -> ParsedLine? { l.rest.isEmpty ? l.ok(.readBack) : nil }
+
     /// `ink circle ...`: the same lines with an `ink ` prefix.
     static func readInk(_ l: Line) -> ParsedLine? {
         guard let sr = l.rest.range(of: #"^[A-Za-z_]+"#, options: .regularExpression),

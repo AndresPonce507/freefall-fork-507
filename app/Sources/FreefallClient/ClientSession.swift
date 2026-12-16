@@ -128,6 +128,7 @@ public final class ClientSession {
     /// Speaks `say` lines; nil = silent. Replaceable (tests use a fake).
     public var speaker: SpeechEngine?
     var cues = Cues()
+    let readBack = ReadBack()
     var tones: (Cues.Tone) -> Void = { $0.play() }
 
     public init(config: SessionConfig, overlay: OverlayController? = nil) {

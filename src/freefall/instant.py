@@ -13,6 +13,7 @@
                                   (a little more: half of it)
     more | less | the same amount | un poquito | más | menos
                                -> within 15 s of a scroll: one and a half times, half of it, the same, half of it
+    back | too far | the other way | up a little | no up   -> within 15 s of a scroll: the way back, half of it, or the named way (steer.py)
     keep scrolling [down] | keep going | keep doing it | sigue bajando
                                -> the same scroll, again and again (server/keep.py)
     change X to Y | replace X with Y | cambia X por Y
@@ -37,7 +38,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from . import apps, edit, quick
+from . import apps, edit, quick, steer
 from .act.keys import parse_combo
 from .commands import MAX_TYPE_CHARS, quote
 from .framepoint import pointer_in_frame  # noqa: F401  (asked here by the session and the tests)
@@ -88,6 +89,9 @@ SITES = {
     "google docs": "https://docs.google.com", "google drive": "https://drive.google.com",
     "google sheets": "https://docs.google.com/spreadsheets", "google slides": "https://docs.google.com/presentation",
     "google calendar": "https://calendar.google.com", "google maps": "https://maps.google.com",
+    "bloomberg": "https://www.bloomberg.com", "cnn": "https://www.cnn.com", "bbc": "https://www.bbc.com", "espn": "https://www.espn.com",
+    "reuters": "https://www.reuters.com", "npr": "https://www.npr.org", "new york times": "https://www.nytimes.com",
+    "washington post": "https://www.washingtonpost.com", "wall street journal": "https://www.wsj.com", "guardian": "https://www.theguardian.com",
     "google translate": "https://translate.google.com", "youtube": "https://www.youtube.com",
     "whatsapp web": "https://web.whatsapp.com", "slack web": "https://app.slack.com",
     "facebook": "https://www.facebook.com", "instagram": "https://www.instagram.com",
@@ -104,6 +108,7 @@ _SCROLL = re.compile(
 )
 _SCROLL_ES = re.compile(r"^(baja|bajar|sube|subir)(?:\s+(?:la\s+pagina|(un\s+poquito|un\s+poco|poquito|poco)|(mucho|bastante)))?(?:\s+mas)?$")
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+|la\s+)?(?:(next|previous|prev|siguiente|anterior)\s+(?:tab|pestana)|(?:tab|pestana)\s+(siguiente|anterior))$", re.I)
+_LAST_TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(?:last\s+tab|ultima\s+pestana)$")
 _ZOOM = re.compile(r"^(?:zoom\s+(in|out)(?:\s+a\s+(?:little\s+)?bit|\s+a\s+little)?|(acerca(?:te|lo)?)|aleja(?:te|lo)?)$", re.I)
 _CLICK = re.compile(
     r"^(?:(double[\s-]?click|right[\s-]?click|click)(?:\s+(?:here|there|it|that))?"
@@ -113,8 +118,8 @@ _SMALL = r"(?:(?:a\s+)?(?:(?:little|tiny|wee)(?:\s+bit)?|bit))"
 _REPEAT = re.compile(
     rf"^{_WAY}(?:(again|once\s+more|one\s+more\s+time|same\s+again|(?:the\s+)?same(?:\s+amount)?|scroll\s+more)"
     rf"|((?:just\s+)?{_SMALL}\s+more|just\s+a\s+(?:little|bit)|un\s+po(?:co|quito)(?:\s+mas)?)"
-    rf"|(more|m\u00e1s|mas)"
-    rf"|((?:just\s+)?{_SMALL}\s+less|less|menos))$",
+    rf"|(more|faster|m\u00e1s|mas)"
+    rf"|((?:just\s+)?{_SMALL}\s+less|less|slower|menos))$",
     re.I,
 )
 _KEEP = re.compile(
@@ -123,7 +128,7 @@ _KEEP = re.compile(
     re.I,
 )
 _SIGN = {"down": 1, "bajando": 1, "up": -1, "subiendo": -1}
-_SELECTS = {"select": "select ", "selectlast": "select last "}  # the Mac picks the text in his field; `last`: the piece at its end
+_SELECTS = {"select": "select {}", "selectlast": "select last {}", "readback": "readback"}  # the Mac picks the text in his field (`last`: the piece at its end) or reads it aloud
 _SCALES = (1.0, 0.5, 1.5, 0.5)  # the _REPEAT groups after the direction: the same, a little more, more, less
 
 
@@ -133,7 +138,7 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat | seq | select | selectlast
+    kind: str  # open | scroll | press | click | type | repeat | seq | select | selectlast | readback
     text: str = ""  # open: the name; type: the text
     then: str = ""  # open: a web address to open once `text` (a browser) is open
     keys: tuple[str, ...] = ()
@@ -256,25 +261,29 @@ def _visit_said(a: _Said) -> Intent | None:
     return _visit(a.s)
 
 
-def _app_name(rest: str) -> str | None:
-    """The name after "open", cleaned; None when it reads like a sentence, not a name."""
+def _app_name(rest: str) -> tuple[str, bool] | None:
+    """The name after "open" and whether he said "folder"; None when it reads like a sentence, not a name."""
     name = re.sub(r"^(the|my)\s+", "", _HESITATION.sub("", rest), flags=re.I).strip()
     name = re.sub(r"\s+(?:desktop\s+)?(app|application)$", "", name, flags=re.I).strip()
-    name = re.sub(r"\s+folder$", "", name, flags=re.I).strip()
+    name, folder = re.subn(r"\s+folder$", "", name, flags=re.I)
     name = apps.FOLDERS_ES.get(fold(name).lower(), name)
     sentence = (
-        not name or len(name) > MAX_OPEN_CHARS or len(name.split()) > 4 or not _OPEN_NAME.match(name) or _ARTICLE.match(name)
+        not name or len(name) > MAX_OPEN_CHARS or len(name.split()) > 4 or not _OPEN_NAME.match(name) or (_ARTICLE.match(name) and name.lower() not in SITES)
         or _TASKY.search(name) or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
     )
-    return None if sentence else name
+    return None if sentence else (name, bool(folder))
 
 
 def _open(a: _Said) -> Intent | None:
-    """"open Messages", and "go to Messages" for an app alone; an app said slightly off ("whats app") is opened by its own name."""
-    go = a.verb == "go" and a.rest[:3].lower() == "to "
-    name = _app_name(a.rest[3:] if go else a.rest) if go or a.verb in ("open", "opens") else None
-    if name is None:
+    """"open Messages", and "go to Messages" for an app alone; an app said slightly off ("whats app") is opened by its own name; "my X folder" only a folder."""
+    go = a.verb in ("go", "switch") and a.rest[:3].lower() == "to "
+    named = _app_name(a.rest[3:] if go else a.rest) if go or a.verb in ("open", "opens", "launch") else None
+    if named is None:
         return None
+    name, folder = named
+    if folder:
+        found = apps.folder(name)
+        return Intent("open", text=found) if found else None
     if go:  # a listed control by that name is the page's own: the buttons are tried next
         found = None if quick.words_of(name) & a.listed else apps.resolve(name, loose=True)
         return Intent("open", text=found) if found else None
@@ -309,6 +318,8 @@ def _scroll(a: _Said) -> Intent | None:
 
 
 def _tab(a: _Said) -> Intent | None:
+    if _LAST_TAB.match(a.low):  # cmd+9 is the last tab in a browser
+        return Intent("press", keys=("cmd", "9")) if quick.words_of(a.app) & quick.WEB else None
     m = _TAB.match(a.low)
     if not m:
         return None
@@ -350,11 +361,13 @@ def _repeat(a: _Said) -> Intent | None:
 
 
 def _edit(a: _Said) -> Intent | None:
+    if edit.reads_back(a.low):
+        return Intent("readback")
     changed = edit.change(a.s)
     return Intent("seq", parts=(Intent("select", text=changed[0]), Intent("type", text=changed[1]))) if changed else None
 
 
-_ONE = (_quick, _search, _visit_said, _open, _scroll_es, _scroll, _tab, _zoom, _press, _click, _repeat, _edit)
+_ONE = (_quick, _search, _visit_said, _open, _scroll_es, _repeat, _scroll, _tab, _zoom, _press, _click, _edit)
 _AND = re.compile(r"\s+(?:(?:and|y)\s+|(?=(?:scroll|baja|sube)\s))", re.I)  # "and", or a scroll said right after a scroll
 
 
@@ -421,6 +434,8 @@ def _again(low: str, last_scroll, now) -> Intent | None:
         if sign:
             return Intent("repeat", dy=sign * (abs(last[1]) if last and last[1] else NOTCH_PX), scale=slow)
         return Intent("repeat", dx=last[0], dy=last[1], scale=slow) if last else None
+    if last and (s := steer.steer(low, last, NOTCH_PX)):
+        return Intent("repeat", dx=s[0], dy=s[1], scale=s[2])
     m = _REPEAT.match(low)
     if m and m[1] and m[3] and not last:  # "scroll down a little more" with no scroll before it: a small one
         return Intent("scroll", dy=_SIGN[m[1].lower()] * NOTCH_PX)
@@ -467,7 +482,7 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     if k == "open":
         return ["open " + quote(t) for t in (intent.text, intent.then) if t]
     if k in _SELECTS:
-        return [_SELECTS[k] + quote(intent.text)]
+        return [_SELECTS[k].format(quote(intent.text))]
     if k == "click":
         return [_click_line(intent, pointer, x, y)]
     raise InstantError(f"unknown instant command {k!r}")

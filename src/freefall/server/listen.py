@@ -407,7 +407,8 @@ def take_over(brain, first: Started) -> None:
 
 
 TRIED = "The Mac tried"
-MISSING = {CLIENT_WORDS["open_not_found"]: "no app or folder has that name.", CLIENT_WORDS["select_failed"]: "it could not select that text in his field."}  # why Claude gets the request, told so
+MISSING = {CLIENT_WORDS["open_not_found"]: "no app or folder has that name.", CLIENT_WORDS["select_failed"]: "it could not select that text in his field.",
+           CLIENT_WORDS["readback_no_text"]: "his focused field has no text to read, so read the draft off the screen to him."}  # why Claude gets the request, told so
 
 
 def told(ran: Sequence[str]) -> str:

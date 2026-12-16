@@ -38,6 +38,7 @@ extension Command {
         case .arrow(let x1, let y1, let x2, let y2): return ["arrow", ["x1": x1, "y1": y1, "x2": x2, "y2": y2]]
         case .highlight(let x, let y, let w, let h): return ["highlight", ["x": x, "y": y, "w": w, "h": h]]
         case .clearInk: return ["clear", [String: Any]()]
+        case .readBack: return ["readback", [String: Any]()]
         }
     }
 }

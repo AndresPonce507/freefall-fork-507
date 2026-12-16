@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import NaturalLanguage
 
 /// Spoken replies: every `say` line is spoken as it arrives.
 ///
@@ -75,6 +76,32 @@ public enum Speech {
         return nil
     }
 
+    /// An installed voice, as far as picking one needs: `quality` is AVSpeechSynthesisVoiceQuality's raw value (1 default, 2 enhanced, 3 premium).
+    struct VoiceInfo: Equatable {
+        var id: String
+        var language: String
+        var quality: Int
+    }
+
+    static let regions = ["es": ["es-CO", "es-MX"]]
+
+    /// The language of a line of at least three words, or nil when the recogniser is under 60% sure (short lines guess wrong).
+    static func language(of line: String) -> String? {
+        guard line.split(whereSeparator: \.isWhitespace).count >= 3 else { return nil }
+        let r = NLLanguageRecognizer()
+        r.processString(line)
+        guard let (lang, p) = r.languageHypotheses(withMaximum: 1).first, p >= 0.6 else { return nil }
+        return String(lang.rawValue.prefix(2))
+    }
+
+    /// The installed voice for a line that is not in the system's language: his preferred region first, then the best quality. Nil keeps the default voice.
+    static func voiceID(for line: String, system: String, installed: [VoiceInfo]) -> String? {
+        guard let lang = language(of: line), lang != system.prefix(2) else { return nil }
+        let rank = { (v: VoiceInfo) in regions[lang]?.firstIndex(of: v.language) ?? Int.max }
+        return installed.filter { $0.language.hasPrefix(lang) }
+            .min { (rank($0), -$0.quality, $0.id) < (rank($1), -$1.quality, $1.id) }?.id
+    }
+
     /// The voice of this Mac for these settings, or nil when voice is off.
     public static func make(_ s: SpeechSettings) -> SpeechEngine? {
         s.enabled ? SystemSpeech(voice: s.voice, rate: s.rate) : nil
@@ -105,11 +132,18 @@ public final class SystemSpeech: NSObject, SpeechEngine, AVSpeechSynthesizerDele
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         let u = AVSpeechUtterance(string: t)
-        u.voice = voice
+        u.voice = voice ?? Self.voiceFor(t)
         u.rate = rate
         lock.withLock { lines.add(t, ObjectIdentifier(u), at: Self.now) }
         synth.speak(u)  // queued after anything still speaking
     }
+
+    /// A line in another language than the system's gets an installed voice of its own; the one he picked always wins.
+    private static func voiceFor(_ line: String) -> AVSpeechSynthesisVoice? {
+        Speech.voiceID(for: line, system: Locale.preferredLanguages.first ?? "en", installed: installed).flatMap { AVSpeechSynthesisVoice(identifier: $0) }
+    }
+
+    private static let installed = AVSpeechSynthesisVoice.speechVoices().map { Speech.VoiceInfo(id: $0.identifier, language: $0.language, quality: $0.quality.rawValue) }
 
     public func stop() {
         lock.withLock { lines.end(at: Self.now) }

@@ -95,6 +95,8 @@
 {"line": "arrow 1 2 3 4", "want": ["arrow", {"x1": 1, "y1": 2, "x2": 3, "y2": 4}]},
 {"line": "highlight 1 2 3 4", "want": ["highlight", {"x": 1, "y": 2, "w": 3, "h": 4}]},
 {"line": "clear", "want": ["clear", {}]},
+{"line": "readback", "want": ["readback", {}]},
+{"line": "readback now", "want": null},
 {"line": "ink clear", "want": ["clear", {}]},
 {"line": "point 5 5", "want": ["point_at", {"x": 5, "y": 5, "label": ""}]},
 {"line": "point 5 5 \"label\"", "want": ["point_at", {"x": 5, "y": 5, "label": "label"}]},

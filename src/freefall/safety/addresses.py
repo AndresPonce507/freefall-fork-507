@@ -11,7 +11,9 @@ from .words import ENDS, RISKY, words_of
 ADDRESS = re.compile(r"\s*(https?|mailto):", re.IGNORECASE)
 LOCAL = re.compile(r"(?:localhost|127\.0\.0\.1)(?::\d{2,5})?/?", re.IGNORECASE)  # his own machine's dev server, nothing after it
 MAIL_FIELDS = frozenset({"to", "cc", "bcc", "subject", "body"})
-KNOWN_DOMAINS = frozenset(".".join(u.split("/")[2].split(".")[-2:]) for u in SITES.values()) | {"apple.com", "bloomberg.com", "cnn.com", "espn.com"}
+KNOWN_DOMAINS = frozenset(".".join(u.split("/")[2].split(".")[-2:]) for u in SITES.values()) | {"apple.com"}
+NEWS = frozenset({"bbc.com", "reuters.com", "npr.org", "nytimes.com", "washingtonpost.com", "wsj.com", "theguardian.com", "bloomberg.com", "cnn.com", "espn.com"})
+ACCOUNTY = re.compile(r"account|log-?in|sign-?in|subscri|setting|profile|billing|password|register|member|secure|auth", re.IGNORECASE)
 MAX_PATH, MAX_PAGE, MAX_LABEL, MAX_LABELS = 1, 40, 30, 4  # off the everyday list only the bare site opens unasked
 PAGE_PATH = re.compile(r"(?:/@?[A-Za-z0-9_~+-]+){1,3}/?")  # no dot: a host cannot ride in it
 SEARCH_URL = re.compile(  # his words to an everyday site's own search page, nothing else in the address
@@ -21,13 +23,17 @@ BARE_URL = re.compile(r"https?://([a-z0-9.-]+)((?:/[@A-Za-z0-9._~+-]*)*)")  # no
 
 
 def _known(host: str) -> bool:
+    """An everyday site; a news site only by its own address (its account host or any other subdomain asks)."""
+    d = ".".join(host.split(".")[-2:])
+    if d in NEWS:
+        return host in (d, "www." + d)
     return any(host == d or host.endswith("." + d) for d in KNOWN_DOMAINS)
 
 
 def _page(host: str, path: str) -> bool:
     """A short plain page of an everyday site; a name that acts (buy, logout) still asks."""
     return (_known(host) and len(path) <= MAX_PAGE and PAGE_PATH.fullmatch(path) is not None
-            and not words_of([path]) & (RISKY | ENDS))
+            and not words_of([path]) & (RISKY | ENDS) and not (host.removeprefix("www.") in NEWS and ACCOUNTY.search(path)))
 
 
 def _search(url: str) -> bool:

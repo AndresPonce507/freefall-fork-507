@@ -188,7 +188,7 @@ public enum EventPlanner {
             return []
         case .pressElement, .typeElement, .focusElement:
             return []  // acted on through accessibility, not planned as OS events
-        case .open, .findFile, .menuRun, .selectText:
+        case .open, .findFile, .menuRun, .selectText, .readBack:
             return []  // done through NSWorkspace, Spotlight and accessibility, not OS input events
         case .pointAt, .pointElement, .circle, .arrow, .highlight, .clearInk:
             return []  // drawn on the overlay only: never an OS event

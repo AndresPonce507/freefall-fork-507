@@ -17,10 +17,11 @@ FOLDERS_ES = {"escritorio": "Desktop", "documentos": "Documents", "descargas": "
               "musica": "Music", "peliculas": "Movies"}  # spoken in Spanish; the Mac is told the English name
 ALIASES = {
     "vs code": "Visual Studio Code", "vscode": "Visual Studio Code", "code": "Visual Studio Code", "settings": "System Settings",
-    "system preferences": "System Settings", "imessage": "Messages", "texts": "Messages", "itunes": "Music",
+    "system preferences": "System Settings", "imessage": "Messages", "texts": "Messages", "itunes": "Music", "apple music": "Music",
     "mensajes": "Messages", "correo": "Mail", "notas": "Notes", "calendario": "Calendar", "contactos": "Contacts", "mapas": "Maps",
     **{m: f"Microsoft {m}" for m in ("word", "excel", "powerpoint", "outlook", "teams", "onenote")},
 }
+PROTECTED = frozenset({"desktop", "documents", "downloads", "library"})  # lower case, as home disks ignore case; listing these can raise a macOS permission box: never read here
 HEARD_AS = {"cloud": "claude"}  # the ear writes Claude as "cloud"
 NUMBERS = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9"}
 
@@ -82,3 +83,21 @@ def opens(name: str) -> bool:
     """True when the Mac can find `name`: a web address, a path, a home folder, or an installed app (its own name, an everyday name, or the one app whose name holds every word)."""
     names = installed()
     return names is None or "/" in name or name.lower() in FOLDERS or resolve(name, names=names) is not None
+
+
+def _inside_home(path: str) -> bool:
+    """A link that leads into a protected folder, or out of home, is not read."""
+    home = os.path.realpath(os.path.expanduser("~"))
+    rel = os.path.relpath(os.path.realpath(path), home).split(os.sep)
+    return rel[0] != ".." and rel[0].lower() not in PROTECTED
+
+
+def folder(name: str) -> str | None:
+    """The one folder `name` means, never an app: a spoken folder name, or one in home, else the only one a level below; None: Claude's."""
+    if (low := name.lower()) in FOLDERS:
+        return "~/Music" if low == "music" else name  # "music" alone opens the Music app
+    home = os.path.expanduser("~")
+    tops = [d for d in _apps_in(home) if not d.startswith(".") and os.path.isdir(f"{home}/{d}") and _inside_home(f"{home}/{d}")]
+    near = [d for d in tops if d.lower() == low]
+    deep = [f"{d}/{e}" for d in tops for e in _apps_in(f"{home}/{d}") if e.lower() == low and not e.startswith(".") and os.path.isdir(f"{home}/{d}/{e}")]
+    return "~/" + (near or deep)[0] if len(near) == 1 or (not near and len(deep) == 1) else None
