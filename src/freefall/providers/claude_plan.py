@@ -163,12 +163,12 @@ class ClaudePlanProvider:
         text = convo[0].content if len(convo) == 1 else "\n\n".join(f"[{m.role}]\n{m.content}" for m in convo)
         shared = self._shared(system, self._sign_in())
         shared.busy += 1
-        turn = None
+        turn, sent = None, 0
         finished = False
         try:
             turn = shared.pool.ask(text, [f.jpeg for f in images])  # the whole screen first, then any zoom
             timing.mark_headers()
-            sent, limit = 0, max_tokens * CHARS_PER_TOKEN
+            limit = max_tokens * CHARS_PER_TOKEN
             async for chunk in turn:
                 if not chunk:
                     continue
@@ -186,7 +186,7 @@ class ClaudePlanProvider:
             _trim()
             timing.mark_done()
             if turn is not None:
-                timing.input_tokens, timing.output_tokens = turn.input_tokens, turn.output_tokens
+                timing.mark_tokens(turn.input_tokens, turn.output_tokens, sent)
                 if not finished:  # closed, cancelled, cut short or failed: no process keeps working
                     await asyncio.wait({_detach(turn.cancel())}, timeout=CANCEL_WAIT_S)
 

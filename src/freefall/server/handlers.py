@@ -105,6 +105,7 @@ async def on_ax_elements(s, d, kind):
         s.telemetry and s.telemetry.front(app)
     if app and not unchanged:
         bundle, title = d.get("bundle"), d.get("title")
+        s.recent.window = title if isinstance(title, str) else None
         s.front_hints = app_hints(app, bundle if isinstance(bundle, str) else None,
                                   title if isinstance(title, str) else None)
 

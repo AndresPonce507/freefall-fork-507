@@ -83,7 +83,7 @@ inspect 0 0 W H            see the screen as a picture next turn (W H as the Mac
 done                       last line, when the whole task is written
 
 How to write the answer:
-- Do not think or plan before answering: write the command lines at once, and no sentences.
+- When the confirmed steps already finish everything he asked, write only done.
 - Write the whole task as one answer, every step in order, up to 12 lines. Later screens are not on the list yet, so name each element by its label, written exactly as the app shows it. Never use #N or coordinates.
 - Name only what is in the list now, or a label you are sure the next screen shows (for example "Send" in a compose window). If you are not sure a label exists, use a keyboard shortcut, or type to the focused field instead of naming it.
 - Prefer keyboard shortcuts for things you know (cmd+n new item, cmd+t new tab, cmd+shift+n new folder); to go to a website write open "https://...", never type it into the address bar.

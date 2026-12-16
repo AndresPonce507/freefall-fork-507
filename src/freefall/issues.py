@@ -130,6 +130,21 @@ def _alone(folder: Path, how: int = 0) -> Iterator[None]:
         os.close(lock)
 
 
+@contextlib.contextmanager
+def _turn(folder: Path, tries: int = 20) -> Iterator[None]:
+    """The lock of `_alone` if it comes free within a tenth of a second, else none: a problem is written either way."""
+    lock = os.open(folder, os.O_RDONLY)
+    try:
+        for _ in range(tries):
+            with contextlib.suppress(BlockingIOError):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            time.sleep(0.005)
+        yield
+    finally:
+        os.close(lock)
+
+
 def _trim(path: Path) -> None:
     """Past MAX_BYTES the list becomes issues.old.jsonl. One writer does it; one that finds it busy just appends."""
     with contextlib.suppress(OSError), _alone(path.parent, fcntl.LOCK_NB):
@@ -186,14 +201,15 @@ def write(path: str | Path, entry: dict[str, Any]) -> None:
         return
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     _trim(path)
-    _tidy(path)
-    fd = _open(path, os.O_CREAT | os.O_RDWR | os.O_APPEND)
-    try:
-        size = os.fstat(fd).st_size
-        torn = size > 0 and os.pread(fd, 1, size - 1) != b"\n"
-        os.write(fd, (b"\n" if torn else b"") + json.dumps(clean_row(entry)).encode() + b"\n")
-    finally:
-        os.close(fd)
+    with _turn(path.parent):  # the cleaning of old rows puts a new file in this one's place: a line written meanwhile would go with the old one
+        fd = _open(path, os.O_CREAT | os.O_RDWR | os.O_APPEND)
+        try:
+            size = os.fstat(fd).st_size
+            torn = size > 0 and os.pread(fd, 1, size - 1) != b"\n"
+            os.write(fd, (b"\n" if torn else b"") + json.dumps(clean_row(entry)).encode() + b"\n")
+        finally:
+            os.close(fd)
+    _tidy(path)  # after the line, so the first one never waits for it
 
 
 def _rm(file: Path) -> None:
@@ -313,6 +329,7 @@ class Watcher:
         self.mark = self.prev_mark = ""  # what this request and the last one were, if their words are not kept: he gave a secret, he dictated text
         self.start = self.turn_t = 0.0
         self.new = self.empty = self.hit = self.typing = self.stale = False
+        self.thrown = 0  # answers thrown away in this request
         self.truth = Truth(self._truth)  # a request called done that did nothing (truth.py)
         self.handlers = {"task_start": self._start, "turn": self._turn, "turn_done": self._turn_done, "interrupt": self._interrupt, "timing": self._timing,
                          "refusal": self._refusal, "provider_error": self._provider_error, "task_failed": self._task_failed,
@@ -389,7 +406,7 @@ class Watcher:
 
     def _start(self, rec: dict[str, Any]) -> None:
         self._settle(rec)
-        self.start, self.new, self.empty, self.hit, self.typing, self.asked, self.mark = rec["t"], True, False, False, False, "", ""
+        self.start, self.new, self.empty, self.hit, self.typing, self.asked, self.mark, self.thrown = rec["t"], True, False, False, False, "", "", 0
         self.typed, self.no_shot = set(), False  # one request's typing is not another's (_typed_at still holds back the next few seconds)
         if rec.get("instant") == "type":
             self._typing()
@@ -430,7 +447,9 @@ class Watcher:
     def _interrupt(self, rec: dict[str, Any]) -> None:
         reason = str(rec.get("reason"))
         if reason == STALE:
-            self.stale = True
+            self.stale, self.thrown = True, self.thrown + 1
+            if self.thrown == 2:  # two answers thrown away in one request: he felt it, though a later one ran
+                self._note("step_failed", "stale_target: " + STALE, rec)
         elif reason == TOOK_OVER:
             self.truth.over(rec["t"])
         elif m := FAILED.fullmatch(reason):

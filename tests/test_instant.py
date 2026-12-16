@@ -146,6 +146,15 @@ def test_again_and_a_little_more_only_within_15_s_of_a_scroll():
     assert instant.plan(instant.match("a bit more", last_scroll=(0, 0, -40), now=1), 10, 10) == ["scroll 5 5 0 -40"]
 
 
+def test_a_little_is_a_small_scroll():
+    def lines(text, last=None):
+        return instant.plan(instant.match(text, last_scroll=last, now=101), 640, 400)
+
+    assert [lines(said, (100.0, 0, 240)) for said in ("a little more", "a bit more", "un poco más", "scroll down a little more")] == [["scroll 320 200 0 120"]] * 4
+    assert [lines("scroll down a little"), lines("scroll down a little more")] == [["scroll 320 200 0 240"]] * 2  # with nothing before it to go on from
+    assert lines("scroll down a little bit scroll down a little more") == ["scroll 320 200 0 240", "scroll 320 200 0 120"]  # twice in one breath
+
+
 def test_plan_lines_parse_and_pass_through_the_gate():
     lines = []
     for text in ["scroll down", "next tab", "zoom in", "press cmd+t", "type hi", "open Safari"]:

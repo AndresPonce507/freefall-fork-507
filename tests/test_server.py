@@ -297,6 +297,16 @@ def test_only_a_changed_box_touching_the_click_makes_it_stale():
     s.tasks.close()
 
 
+def test_a_moving_page_does_not_stop_a_scroll():
+    s = Session(Config())
+    s.media(frame())
+    old = s.ring.newest()
+    s.media(frame(18, "red"))
+    assert not stale(parse_line("scroll down", width=128, height=96), old, s.ring.newest())  # the middle of a page that moves by itself
+    assert stale(parse_line("click 64 48"), old, s.ring.newest())  # a click keeps its protection
+    s.tasks.close()
+
+
 def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
     from pathlib import Path
     from websockets.asyncio.client import connect

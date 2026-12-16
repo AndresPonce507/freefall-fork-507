@@ -26,7 +26,7 @@ from ..tasks import TaskStore
 from ..elements import ElementStore
 from ..issues_clean import shown_title
 from ..types import Frame
-from . import ears, handlers, keep, listen, selected
+from . import ears, handlers, keep, listen, recent, selected
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 from .resume import Resume
 
@@ -98,6 +98,7 @@ class Session:
         self.recipes = Recipes(Path(cfg.data_dir) / "recipes.json")
         self.ears = ears.Ears(self)
         self.resume = Resume(self)  # a nudge pauses a task; "continue", "try again"
+        self.recent = recent.Recent(self)  # the last three requests, for Claude (recent.py)
         self.posting = None  # the line that is on its way to the Mac
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
@@ -396,7 +397,7 @@ class Session:
         except Exception:
             self.mode = previous
             raise
-        b.hints.extend(self.front_hints)
+        b.hints.extend((*self.front_hints, *self.recent.hint()))
         if ran:
             b.hints.append(self.resume.told(ran) or listen.told(ran))
         if asked:  # the first turn only; not in the task, the log or the recipes
@@ -432,6 +433,7 @@ class Session:
             del self.guide_history[:-GUIDE_HISTORY]
         if overheard.settle(self, b, t, ran, result):  # done "not for me": nothing said, kept or joined
             return None
+        self.recent.add(t.title, b, result.status, asked)
         if result.status == "done" and not asked:
             listen.remember(self, t.title, ran, b)
         # "asked": the model put a question to the user (spoken as a say
@@ -552,6 +554,7 @@ class Session:
         self.stopping = True
         try:  # cut short, a stop must not leave every later request "busy"
             if not replace:
+                self.recent.clear()
                 self.look_until = 0.0
                 await self.ears.drop()
                 self.fresh_after = self.clock.now()

@@ -127,6 +127,20 @@ def test_a_sentence_that_turns_around_never_runs_what_he_took_back(monkeypatch):
     asyncio.run(run())
 
 
+def test_words_that_already_ran_are_not_asked_again(monkeypatch):
+    claude = Spy(answer='done "ok"\n', delay_s=0.05)
+    use_claude(monkeypatch, claude)
+
+    async def run():
+        async with running_brain() as mac:
+            await play(mac, "u1", [(0, "Scroll down a little bit", False), (500, "Scroll down a little bit scroll down a little more", True)])  # the ear kept the words that ran
+            await wait_until(lambda: scrolls(mac) == ["240", "120"] and not claude.asks, what="only the new words to run")
+            await play(mac, "u2", [(0, "open Mail", False), (700, "open Mail and reply to Anna", True)])  # a sentence he goes on with still goes whole
+            await wait_until(lambda: claude.seen and "open Mail and reply to Anna" in claude.seen[0], what="Claude to get the whole sentence")
+
+    asyncio.run(run())
+
+
 def test_nothing_is_typed_sent_or_pressed_from_a_partial(monkeypatch):
     claude = Spy(answer=RISKY_ANSWER, delay_s=0.05)
     use_claude(monkeypatch, claude)

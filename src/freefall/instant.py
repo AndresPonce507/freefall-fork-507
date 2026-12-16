@@ -97,7 +97,7 @@ _WAY = r"(?:scroll\s+(up|down)\s+)?"
 _SMALL = r"(?:(?:a\s+)?(?:(?:little|tiny|wee)(?:\s+bit)?|bit))"
 _REPEAT = re.compile(
     rf"^{_WAY}(?:(again|once\s+more|one\s+more\s+time|same\s+again|(?:the\s+)?same(?:\s+amount)?|scroll\s+more)"
-    rf"|((?:just\s+)?{_SMALL}\s+more|just\s+a\s+(?:little|bit)|un\s+poquito)"
+    rf"|((?:just\s+)?{_SMALL}\s+more|just\s+a\s+(?:little|bit)|un\s+po(?:co|quito)(?:\s+mas)?)"
     rf"|(more|m\u00e1s|mas)"
     rf"|((?:just\s+)?{_SMALL}\s+less|less|menos))$",
     re.I,
@@ -299,7 +299,7 @@ def _repeat(a: _Said) -> Intent | None:
 
 
 _ONE = (_quick, _search, _visit_said, _open, _scroll_es, _scroll, _tab, _zoom, _press, _click, _repeat)
-_AND = re.compile(r"\s+(?:and|y)\s+", re.I)
+_AND = re.compile(r"\s+(?:(?:and|y)\s+|(?=(?:scroll|baja|sube)\s))", re.I)  # "and", or a scroll said right after a scroll
 
 
 def _one(s: str, last_scroll, now, app, menu, listed=frozenset()) -> Intent | None:
@@ -321,10 +321,11 @@ def _both(s: str, last_scroll, now, app, menu, listed=frozenset()) -> Intent | N
     first = _one(s[: split.start()], last_scroll, now, app, menu, listed)
     if first is None or first.kind in ("type", "repeat"):
         return None
+    went = (now, 0, first.dy) if first.kind == "scroll" and now is not None else last_scroll  # "a little more" goes on from the scroll before it
     after = first.text if first.kind == "open" and "://" not in first.text else app  # the second is judged where the first lands
     tail, where = s[split.end() :], (after, menu if after == app else (), listed if after == app else frozenset())
-    second = _one(tail, last_scroll, now, *where) or (_one("open " + tail, last_scroll, now, *where) if first.kind == "open" else None)  # "open Safari and Notes"
-    if second is None or second.kind in ("type", "repeat") or first.kind == "open" and _acts(second):
+    second = _one(tail, went, now, *where) or (_one("open " + tail, last_scroll, now, *where) if first.kind == "open" else None)  # "open Safari and Notes"
+    if second is None or second.kind == "type" or (second.kind == "repeat" and first.kind != "scroll") or first.kind == "open" and _acts(second):
         return None  # after an open the list is the old app's: Return, Space or a send shortcut would be judged on it
     return Intent("seq", parts=(first, second))
 
@@ -365,6 +366,8 @@ def _again(low: str, last_scroll, now) -> Intent | None:
             return Intent("repeat", dy=sign * (abs(last[1]) if last and last[1] else NOTCH_PX), scale=slow)
         return Intent("repeat", dx=last[0], dy=last[1], scale=slow) if last else None
     m = _REPEAT.match(low)
+    if m and m[1] and m[3] and not last:  # "scroll down a little more" with no scroll before it: a small one
+        return Intent("scroll", dy=_SIGN[m[1].lower()] * NOTCH_PX)
     if not (m and last):
         return None
     dx, dy = last

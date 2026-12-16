@@ -296,3 +296,16 @@ def test_a_question_after_some_work_still_hands_over():
                                  dry_run=False, app_response_timeout_s=0.01)
     result = asyncio.run(brain.run("open the result"))
     assert result.status == "asked" and result.turns == 2 and len(provider.calls) == 2
+
+
+def test_a_retried_answer_runs_its_steps_once():
+    class Looks(FakeDecider):  # the page says look again while the second click waits for its risk check
+        async def decide(self, *args, **kwargs):
+            if len(self.calls) == 1:
+                brain.interrupt("needs_replan")
+            return await super().decide(*args, **kwargs)
+
+    scripts = ['click 10 10\nclick 20 20\ndone "x"\n', 'click 20 20\ndone "x"\n']
+    brain, _, backend, _ = make(scripts, decider=Looks({"risk": 0}, delay_s=0.05), dry_run=False, app_response_timeout_s=0.01, early_done_threshold=None)
+    asyncio.run(brain.run("click both"))
+    assert sum(e.kind == "mouse_down" for e in backend.posted) == 2  # the first click once, the second from the answer that counts

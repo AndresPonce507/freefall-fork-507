@@ -59,6 +59,11 @@ class StreamTiming:
     done_at: float | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    hidden_tokens: int | None = None  # output tokens the text does not account for (thinking), at 4 characters a token
+
+    def mark_tokens(self, input_tokens: int | None, output_tokens: int | None, chars: int) -> None:
+        self.input_tokens, self.output_tokens = input_tokens, output_tokens
+        self.hidden_tokens = None if output_tokens is None else max(0, output_tokens - -(-chars // 4))
 
     def mark_headers(self) -> None:
         if self.headers_at is None:

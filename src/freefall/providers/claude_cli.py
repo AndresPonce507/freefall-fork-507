@@ -69,9 +69,9 @@ def find_claude(config: Any = None, env: dict[str, str] | None = None, home: Pat
 
 
 def _env(claude: str, config_dir: str | None = None) -> dict[str, str]:
-    """The trimmed environment of `trusted_bin.child_env` (no keys), thinking off, Freefall's own sign-in folder if given."""
+    """The trimmed environment of `trusted_bin.child_env` (no keys), Freefall's own sign-in folder if given."""
     env = trusted_bin.child_env(claude)
-    env.update(MAX_THINKING_TOKENS="0", CLAUDE_CODE_DISABLE_THINKING="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")  # only DISABLE_THINKING stops adaptive thinking
+    env.update(MAX_THINKING_TOKENS="0", CLAUDE_CODE_DISABLE_THINKING="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")  # Sonnet 5.5 still decides when to think: an easy question (prompt.py) is what keeps it from it
     if config_dir:
         env["CLAUDE_CONFIG_DIR"] = config_dir
     return env

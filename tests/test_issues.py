@@ -41,6 +41,9 @@ def test_a_failed_step_a_refusal_and_an_unanswered_question_are_listed_with_thei
             s.telemetry = t = tele(tmp_path)
             task(t, TASK, 0)  # nothing listed, and slow to begin
             t.event("turn_done", turn=1, text="", ttft_ms=9000)
+            for turn in (2, 3):  # two answers thrown away in one request, each repaired by the next turn
+                t.event("interrupt", reason=issues.STALE)
+                t.event("turn", turn=turn, context=TASK, elements=0)
             t.event("interrupt", reason=GONE)
             t.event("provider_error", error="ProviderError: claude: overloaded")  # the exception type stays
             task(t, "Task: Close the tab\nFront app: Notes", 5)
@@ -58,7 +61,7 @@ def test_a_failed_step_a_refusal_and_an_unanswered_question_are_listed_with_thei
     found = {p["kind"]: p for p in rows if p["kind"] not in ("request_failed", "nothing_listed")}
     why = lambda kind: sorted(p["why"] for p in rows if p["kind"] == kind)
     assert why("request_failed") == ["ProviderError: claude: overloaded", "the page never loaded"]
-    assert "stale_target" not in json.dumps(rows)
+    assert [p["asked"] for p in rows if "stale_target" in p["why"]] == ["Scroll down"]  # one stale click the next turn repairs is none; two are a problem
     assert found["step_failed"]["why"] == "off_target_window: blocked by another app's window"
     assert (found["step_failed"]["app"], found["step_failed"]["asked"]) == ("Google Chrome", "Scroll down")
     assert found["step_failed"]["run"].endswith("s_1.jsonl")

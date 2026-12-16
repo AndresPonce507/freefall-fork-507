@@ -358,8 +358,7 @@ class Brain(DoneChecks, Pointing, Seeking):
             self._refuse(cmd, timing, assessment)
             return
         self._showed = True
-        if cmd.verb == "inspect":
-            self._inspected = True
+        self._inspected |= cmd.verb == "inspect"
         cmd = self._snap(cmd)
         if cmd.verb == "point":
             if assessment is not None:
@@ -400,6 +399,8 @@ class Brain(DoneChecks, Pointing, Seeking):
             return
         seen = getattr(self.elements, "received", 0)
         lists = (self.table, getattr(self.elements, "latest", None))  # the list the step runs on, before it changes
+        if self._stopping():  # thrown away while it waited for its check: it never runs
+            return await Brain._dispatch(self, cmd, timing, frame)
         res = await self.executor.execute(cmd, frame)
         self._note_step(cmd, res.error is None and not asked, lists)
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
@@ -451,7 +452,6 @@ class Brain(DoneChecks, Pointing, Seeking):
         elif op == "done":
             ok = self.tasks.done(cmd.args["id"])
             self.feedback.append(f"task #{cmd.args['id']} {'done' if ok else 'not found'}")
-
 
     # -------------------------------------------------------------- app watch
     async def _watch_app_response(self, timing: ActionTiming) -> None:
@@ -661,6 +661,7 @@ class Brain(DoneChecks, Pointing, Seeking):
             ttft_ms=ttft,
             input_tokens=getattr(pt, "input_tokens", None),
             output_tokens=getattr(pt, "output_tokens", None),
+            hidden_tokens=getattr(pt, "hidden_tokens", None),
         )
         self._prose = " ".join(parser.prose)[:200] if n_cmds == 0 else ""
         if n_cmds == 0:

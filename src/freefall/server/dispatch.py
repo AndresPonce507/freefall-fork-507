@@ -55,6 +55,12 @@ def _cleared(frame, latest, later, box):
     return all(r is not None and not _touches(r, box) for r in map(_changes, later))
 
 
+def _middle(cmd, frame):
+    """A scroll aimed at the middle third of the window moves whatever page is there: a picture that changed does not make it wrong."""
+    a = cmd.args
+    return cmd.verb == "scroll" and frame.width / 3 <= a["x"] <= frame.width * 2 / 3 and frame.height / 3 <= a["y"] <= frame.height * 2 / 3
+
+
 def stale(cmd, frame, latest, later=None):
     """`later`: every frame after `frame` up to `latest`; their changed boxes can clear the click without decoding pictures."""
     if cmd.verb in ELEMENT_REF_VERBS:
@@ -68,7 +74,7 @@ def stale(cmd, frame, latest, later=None):
         latest.meta.get("display"),
     ):
         return True
-    if frame.jpeg == latest.jpeg:
+    if frame.jpeg == latest.jpeg or _middle(cmd, frame):
         return False
     x, y = point["x"], point["y"]
     u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)

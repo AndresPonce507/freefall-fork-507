@@ -13,6 +13,7 @@ from freefall.brain import Brain, BrainConfig, names, steps
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
 from freefall.commands import parse_line
+from freefall.decide.fake import FakeDecider
 from freefall.elements import ElementStore, parse_table
 from freefall.providers.base import ProviderError
 from freefall.providers.fake import FakeProvider
@@ -192,6 +193,40 @@ def test_a_passing_provider_error_is_retried_once_not_twice(tmp_path):
     brain.telemetry, brain.elements = Telemetry(tmp_path / "runs", SessionClock(), session_id="n", issues=tmp_path / "i.jsonl"), None
     run(brain)
     assert next(e for e in read_run(brain.telemetry.path) if e["type"] == "turn")["elements"] is None  # no list is not an empty one
+
+
+def test_a_click_that_finishes_the_request_needs_no_second_answer():
+    def ask(task, script='press "Headline"\n', moved=True):  # the decider alone would send every one of them on to a second turn
+        brain, sink, _ = make([script, 'press "Other"\ndone\n'], tbl(el(1, "Headline"), el(2, "Other")), early_done_threshold=0.8, max_turns=3)
+        brain.decider = FakeDecider({"step_done": 0.1})
+        brain.ring.latest()[-1].meta["changed_rect"] = [0, 0, W, H] if moved else []
+        return run(brain, task), sink.seen
+
+    result, seen = ask("Click the headline")
+    assert result.status == "done" and seen == ["press #1"]
+    for task, script, moved in (("Click the headline and read it", 'press "Headline"\n', True), ("Click the headline scroll down a little", 'press "Headline"\n', True), ("Click the headline say thanks", 'press "Headline"\n', True), ("Click the headline. Say thanks.", 'press "Headline"\n', True),
+                                ("click the headline y escribe gracias", 'press "Headline"\n', True), ("Click the headline", 'press "Headline"\npress "Other"\n', True),
+                                ("Click the headline", 'press "Headline"\n', False)):  # two steps: a second asked; nothing moved: asked as today
+        assert ask(task, script, moved)[1][-1] == "press #2", (task, script, moved)
+
+
+def test_hidden_tokens_are_in_the_record(tmp_path):
+    class Hidden(FakeProvider):
+        output = 42
+
+        async def stream(self, *a, **kw):
+            async for c in super().stream(*a, **kw):
+                yield c
+            self.timing.mark_tokens(100, self.output, len(self.scripts[0]))
+
+    rows = []
+    for output in (42, 1):  # `press "Reply"\n` is 13 characters: about 4 tokens of text; fewer output tokens than that never read below 0
+        brain, _, _ = make('press "Reply"\n', tbl(el(1, "Reply")), provider=Hidden(script='press "Reply"\n'), max_turns=1)
+        brain.provider.output = output
+        brain.telemetry = Telemetry(tmp_path / "runs", SessionClock(), session_id=f"h{output}", issues=tmp_path / "i.jsonl")
+        run(brain)
+        rows.append(next(e for e in read_run(brain.telemetry.path) if e["type"] == "turn_done")["hidden_tokens"])
+    assert rows == [38, 0]
 
 
 def test_a_return_after_a_step_that_moved_the_cursor_is_judged_for_the_place_it_lands_in():

@@ -7,9 +7,13 @@ from ..commands import Command, element_name, element_text
 from ..decide import base as dq
 from ..elements import ElementTable
 from ..overheard import said_not_for_me
+from ..truth import changes, share
 from ..types import Frame
 
 VALUE_CAP = 190  # the client cuts a value at 200 characters: a value this long may have lost the typed end
+PROOF = 0.05  # a click that changed this share of the picture opened or loaded something (a tick box is 0.04%)
+ONE_CLICK = re.compile(r"(?:please\s+)?(?:click|press|tap)\b(.+)", re.IGNORECASE)
+FILLER = frozenset(["on", "the", "a", "an", "button", "link", "tab", "please", "el", "la", "en", "boton"])
 
 
 BROWSERS = ("safari", "chrome", "firefox", "arc", "edge", "brave", "opera", "vivaldi", "duckduckgo")
@@ -63,6 +67,13 @@ def visibly_nothing(cmd: Command, table: ElementTable, screen_moved: bool) -> st
     return f"{element_text(cmd)} does not show the text typed with {cmd.raw}"
 
 
+def one_click(task: str, name: str) -> bool:
+    """True when the request is only to click the thing that was pressed: every word he said is in its name ("click reply say thanks" is more)."""
+    m = ONE_CLICK.fullmatch(task.strip())
+    said = set(re.findall(r"\w+", m[1].lower())) - FILLER if m else set()
+    return bool(said) and said <= set(re.findall(r"\w+", name.lower()))
+
+
 class DoneChecks:
     """Mixed into `Brain`: uses its ring, decider, elements, task, config and printer."""
 
@@ -103,11 +114,21 @@ class DoneChecks:
         why = visibly_nothing(cmd, table, (self.ring.last_changed_t or sent) > sent)
         return why and f"{why} (if that is right, say done again)"
 
+    def _one_click_done(self) -> bool:
+        """True when he asked for one click, one step ran and it was a click, and a real share of the screen changed after it."""
+        cmd, sent = self._last_cmd, self._last_dispatch_t
+        if cmd is None or sent is None or cmd.verb != "el_press" or not self._ran == len(self._steps) == 1 or not one_click(self.task, element_name(cmd.args["element"])):
+            return False
+        return any(f.t > sent and changes(f) is not None and share(f) >= PROOF for f in self.ring.latest(16))
+
     async def _early_done(self) -> float | None:
-        """step_done about the whole task on the settled frame."""
+        """The whole task is done when one click was all he asked and it visibly worked; else step_done on the settled frame."""
         frame = self.ring.newest()
         if frame is None:
             return None
+        if self._one_click_done():
+            self.print("one click was the whole request and the screen changed: no second answer")
+            return 1.0
         if self._app_check():
             return 0.0
         answers = await self._decide(

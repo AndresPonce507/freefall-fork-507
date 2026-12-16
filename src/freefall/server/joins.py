@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
-from .. import instant
+from .. import instant, reflex
 from . import listen
 from .early import words
 
@@ -109,3 +109,17 @@ def overheard(text: str, s) -> str:
             ok = "scroll" in command.lower() and intent.kind in ("scroll", "repeat") and not instant.keeps(command)
             return command if ok and _his_own(said[:i]) else text
     return text
+
+
+def new_words(text: str, h, uid: str) -> str:
+    """The ear keeps one utterance growing: "Scroll down a little bit" ran, then it says "Scroll down a little bit scroll down a little more".
+    The words that ran are cut off with ";" so only the new ones are the request. Words that cannot stand alone ("and reply to Anna") stay with them."""
+    parts, i = reflex.clauses(text), len(h.ran_words) - 1
+    if h.uid != uid or i < 0 or i >= len(parts) or (h.owed and h.owed.index == i):
+        return text
+    ran, clause = h.ran_words[i], parts[i]
+    if words(clause)[: len(ran)] != ran or len(words(clause)) == len(ran):
+        return text
+    cut = [m.end() for m in re.finditer(r"\w+", clause)][len(ran) - 1]
+    rest = clause[cut:].strip(" ,.;")
+    return "; ".join([*parts[:i], clause[:cut], rest, *parts[i + 1 :]]) if stands_alone(rest) else text

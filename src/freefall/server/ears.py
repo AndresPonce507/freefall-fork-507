@@ -129,7 +129,7 @@ class Ears:
     async def hear(self, uid, text, final, asked=()) -> None:
         if not (isinstance(uid, str) and isinstance(text, str) and isinstance(final, bool)):
             raise TypeError("invalid speech")
-        text = listen.without_where(joins.overheard(text, self.s))
+        text = joins.new_words(listen.without_where(joins.overheard(text, self.s)), self.h, uid)
         if uid in self.closed:  # after its final, or an utterance that was replaced
             return
         self._dont(uid, text)
@@ -321,7 +321,7 @@ class Ears:
             raise ValueError("nothing to ask with")
         table = h.ask_table = s.elements.for_frame(frame.width, frame.height)
         messages, images = opening(text, frame, table, app=s.front, cursor_px=s.pointer_px(frame),
-                                   ran=(*h.carry, *h.ran_lines), hints=list(s.front_hints),
+                                   ran=(*h.carry, *h.ran_lines), hints=[*s.front_hints, *s.recent.hint()],
                                    guide=s.mode == "guide" or show_only(text))
         stream = get_provider(s.cfg.provider, s.cfg).stream(messages, images=images, max_tokens=s.cfg.max_tokens)
         return Started(text, frame, table, Stream(stream))
@@ -339,7 +339,7 @@ class Ears:
     async def _final(self, h: Heard, text: str, asked=()) -> None:
         try:
             async with self.lock:  # a step he started early finishes first
-                held = None if self._swallow(h, text) or self._noise(h, text, asked) else await self._decide(h, text, asked)
+                held = None if self._swallow(h, text) or self._noise(h, text, asked) else await self._decide(h, joins.new_words(text, h, h.uid), asked)
             if held:  # not finished: his rest may come
                 await asyncio.sleep(JOIN_S)
                 if self.h is h:
