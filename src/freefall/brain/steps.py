@@ -23,6 +23,7 @@ from ..commands import (
 )
 from ..elements import ElementStore, ElementTable
 from ..instant import SITES
+from ..safety.offline import opens_bar
 from . import names
 
 FIELD_VERBS = {"el_focus", "el_press", "el_type", "click", "double"}  # steps that put the cursor somewhere
@@ -67,9 +68,17 @@ async def bind_named(cmd: Command, store: ElementStore, stopped: Callable[[], bo
     return bound
 
 
-def field_after(cmd: Command, field: Command | None, ok: bool) -> Command | None:
-    """The step that put the cursor where a plain `type` goes, once `cmd` has run (`ok`: it did not fail)."""
-    return (cmd if cmd.verb in FIELD_VERBS else field if cmd.verb in KEEP_FIELD else None) if ok else None
+def field_after(cmd: Command, field: Command | None, ok: bool, into: dict | None = None) -> Command | None:
+    """The step that put the cursor where a plain `type` goes, once `cmd` has run (`ok`: it did not fail). cmd+t or cmd+l
+    puts it in the address bar; one printable `type` keeps it there, with `into`, the field the client says it typed into."""
+    if not ok:
+        return None
+    if opens_bar(cmd):
+        return Command("press", {**cmd.args, "bar": True}, cmd.raw, cmd.index)
+    if field is not None and "bar" in field.args and cmd.verb in KEEP_FIELD:
+        once = cmd.verb == "type" and field.verb == "press" and cmd.args["text"].isprintable()
+        return Command("type", {**cmd.args, "bar": True, "into": into}, cmd.raw, cmd.index) if once else None
+    return cmd if cmd.verb in FIELD_VERBS else field if cmd.verb in KEEP_FIELD else None
 
 
 def gone(cmd: Command) -> str:

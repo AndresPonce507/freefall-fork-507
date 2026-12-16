@@ -406,7 +406,7 @@ class Brain(DoneChecks, Pointing, Seeking):
             self._last_dispatch_t, self._last_cmd, self._seen, self._ran = timing.dispatched_t, cmd, seen, self._ran + 1
             if res.error is None:
                 self._misses = 0
-            self._field_cmd = steps.field_after(cmd, self._field_cmd, res.error is None)
+            self._field_cmd = steps.field_after(cmd, self._field_cmd, res.error is None, res.typed_into)
         status = "ok" if res.error is None else f"error: {res.error}"
         if self.cfg.dry_run and res.events:
             status = "ok, simulated"

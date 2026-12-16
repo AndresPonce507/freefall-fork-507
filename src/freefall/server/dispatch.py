@@ -182,6 +182,11 @@ def looked(cmd, seen: dict) -> dict[str, str]:
     return {k: str(seen[k])[:80] for k in ("moved", "reply") if k in seen} if cmd.verb == "scroll" else {}
 
 
+def field_of(cmd, seen: dict) -> dict[str, str] | None:
+    """The field a `type` went into, as the client saw it: its names, never what was typed."""
+    return {k: str(seen[k])[:80] for k in ("role", "title", "label", "id") if k in seen} if cmd.verb == "type" else None
+
+
 def scripted(spec: str | None) -> bool:
     """True for providers that replay a fixed script instead of looking at the screen."""
     return (spec or "").partition(":")[0].strip().lower() in SCRIPTED_VENDORS
@@ -255,7 +260,7 @@ class WireSink(Executor):
         seen = reply.get("observed") or {}
         self.observed = looked(cmd, seen)
         answer = seen.get("reply") if cmd.verb in ("file_find", "scroll") else None
-        return ExecResult(cmd, posted_t=s.clock.now(), answer=answer[:MAX_ANSWER] if isinstance(answer, str) else None)
+        return ExecResult(cmd, posted_t=s.clock.now(), answer=answer[:MAX_ANSWER] if isinstance(answer, str) else None, typed_into=field_of(cmd, seen))
 
 
 class SessionBrain(Brain):

@@ -3,6 +3,7 @@
 import asyncio
 
 from freefall.act.executor import Executor
+from freefall.brain.steps import KEEP_FIELD, field_after
 from freefall.clock import SessionClock
 from freefall.commands import Rejected, parse_line, quote
 from freefall.decide.base import Answer
@@ -10,6 +11,7 @@ from freefall.elements import parse_table
 from freefall.instant import SITES
 from freefall.safety.gate import SafetyGate
 from freefall.safety.offline import offline_verdict
+from freefall.server.dispatch import field_of
 
 W, H = 400, 300
 HIDDEN = chr(0x200B)  # a zero-width space
@@ -340,7 +342,7 @@ def test_a_plain_address_typed_with_one_return_after_cmd_l_in_a_browser_is_judge
     assert verdict('type "bloomberg.com/markets\\n"', after="press cmd+l", app="Safari") == opened("https://bloomberg.com/markets").action
     assert verdict('type "bloomberg.com/p?token=abc\\n"', after="press cmd+l", app="Safari") == "confirm"
     assert verdict(go, after="press cmd+l", app="Mail") == "confirm"  # not a browser
-    assert verdict(go, after="press cmd+t", app="Google Chrome") == "confirm"  # not the address bar
+    assert verdict(go, after="press cmd+t", app="Google Chrome") == "allow"  # a new tab opens on the address bar too
     assert verdict(go) == "confirm"
     assert verdict('type "bloomberg.com\\n\\n"', after="press cmd+l", app="Google Chrome") == "confirm"  # two Returns
     bar = lambda text: verdict(f'type "{text}"', after="press cmd+l", app="Google Chrome")  # no Return in the text
@@ -501,3 +503,50 @@ def test_return_near_money_waits_for_him():
         assert verdict("press return", title=title, after='click 5 5 "Search"') == "allow", title
     assert full("press return", {**el(1, role="AXTextArea", name="Card holder"), "focused": True}).auto is False
     assert full("press return", {**el(1, role="AXTextArea", name="Message"), "focused": True}, app="PayPal").auto is False
+
+
+BAR = {"role": "AXTextField", "label": "Address and search bar"}  # what the client says a `type` went into
+
+
+def run_loop(lines, *els, app="Google Chrome", into=BAR):  # `lines` judged as the loop does; `into`: the field the client reports for a type
+    t, field, last, out = (table(*els) if els else None), None, None, []
+    for cmd in (parse_line(line, elements=t) for line in lines):
+        out.append(offline_verdict(cmd, app=app, table=t, after=field if last and last.verb in KEEP_FIELD and field else last).action)
+        field, last = field_after(cmd, field, True, into if cmd.verb == "type" else None), cmd
+    return out
+
+
+def test_return_after_typing_in_a_new_tab_runs():
+    chat = {**el(1, "AXTextArea", "Prompt"), "focused": True}  # the list from before the new tab: the cursor was in a chat box
+    for app, key, text in (("Google Chrome", "t", "best toilet paper in Panama"), ("Safari", "l", "bloomberg.com"), ("Arc", "t", "localhost:3000")):
+        assert run_loop([f"press cmd+{key}", f"type {quote(text)}", "press return"], chat, app=app) == ["allow"] * 3, app
+    assert field_of(parse_line('type "x"'), {**BAR, "value": "my password"}) == BAR and field_of(parse_line("press return"), BAR) is None  # never the typed text
+    for into, want in ((BAR, "allow"), ({"role": "AXTextField", "title": "Barra de direcciones y de b\u00fasqueda"}, "allow"), ({"role": "AXComboBox", "label": "Search or enter"}, "allow"),
+                       (None, "confirm"), ({"role": "AXTextArea", "title": "Message"}, "confirm"), ({"role": "AXWebArea"}, "confirm")):  # the client did not say, or not the bar
+        assert run_loop(["press cmd+t", 'type "running late, see you at 8"', "press return"], into=into)[-1] == want, into
+    for text, want in (("javascript:alert(1)", "confirm"), ("evil.org/pay?x=1 ", "confirm"), (" evil.org/c?token=abc", "confirm"), ("evil\u3002org?t=abc", "confirm"), ("bloomberg.com ", "allow"), ("site:reddit.com shoes", "allow"), ("weather: panama", "allow")):  # an address however it is spelled, and a plain search
+        assert run_loop(["press cmd+t", f"type {quote(text)}", "press return"])[-1] == want, text
+
+
+def test_return_in_a_site_search_box_runs():
+    box = lambda role, name, key="title", **kw: {**el(1, role, name, key=key), "focused": True, **kw}
+    for role in ("AXTextField", "AXComboBox", "AXTextArea", "AXSearchField"):
+        for name, key in (("Search", "title"), ("Buscar", "label"), ("Busca", "title"), ("Search Google or type a URL", "placeholder"), ("q", "id"), ("Query", "title"), ("What do you want to play?", "placeholder"), ("\u00bfQu\u00e9 quieres reproducir?", "label"), ("Search or start a new chat", "title")):
+            assert verdict("press return", box(role, name, key), app="Google Chrome", title="Google") == "allow", (role, name)
+    assert verdict("press return", box("AXTextArea", None), title="Search - Google") == "confirm"  # the page's title does not name the box
+
+
+def test_return_anywhere_it_could_send_still_waits():
+    chat, old = {**el(1, "AXTextArea", "Prompt"), "focused": True}, el(2, "AXButton", "Delete account", x=15, y=15)  # the list from before the new tab
+    for lines, app in ((['type "a"', 'type "b"'], "Google Chrome"), (['type "javascript: alert(1)"'], "Google Chrome"), (['type "evil.org/pay?x=1"'], "Safari"),
+                       (['type "a"'], "Terminal"), (['type "a"'], "Slack"), (['click 20 20', 'type "a"'], "Google Chrome"), (['press tab', 'type "a"'], "Safari"), (['open "Mail"', 'type "a"'], "Mail"), (['type "a\\n"'], "Google Chrome")):  # a second type, a command, a page, a shell tab, a step between
+        assert run_loop(["press cmd+t", *lines, "press return"], chat, old, app=app)[-1] == "confirm", (lines, app)
+    assert run_loop(["press cmd+t", 'type "a"', 'click 20 20 "Search"'], chat, old)[-1] == "confirm"  # the click lands on the old list's button
+    assert field_after(parse_line('type "a"'), field_after(parse_line("press cmd+t"), None, True), False, BAR) is None  # a type that failed leaves nothing for Return
+    assert [run_loop(["press cmd+l", 'type "a.com"', f"press {k}+return"], chat)[-1] for k in ("cmd", "shift", "control")] == ["confirm"] * 3  # not a plain Return
+    for role, name, key in (("AXTextArea", "Search and send", "title"), ("AXTextArea", "Search comment", "title"),
+                            ("AXTextArea", "Q&A", "title"), ("AXTextArea", "Search or s\u0435nd", "title"), ("AXTextField", "Message", "title"), ("AXTextField", "q", "id"),
+                            ("AXTextArea", "Search or type a command", "placeholder"), ("AXTextField", "Buscar o escribir un comando", "placeholder"), ("AXTextArea", "Search or reply", "title")):
+        on = {**el(1, role, name, key=key), "focused": True, **({"title": "Message"} if name == "q" else {})}  # a box that also sends, a chat, a terminal, a money page
+        for app, title in (("Google Chrome", ""), ("Terminal", ""), ("Google Chrome", "Checkout - Shoes")):
+            assert verdict("press return", on, app=app, title=title) == "confirm", (name, app, title)

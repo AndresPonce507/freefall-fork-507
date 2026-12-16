@@ -23,6 +23,7 @@ class ExecResult:
     injected: bool = False
     error: str | None = None
     answer: str | None = None  # text the client sent back for the brain to read (`find file`)
+    typed_into: dict | None = None  # the field a `type` went into, as the client saw it (role, title, label, id; never the text)
 
 
 class Executor:

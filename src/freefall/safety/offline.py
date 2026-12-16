@@ -62,7 +62,11 @@ SENSITIVE_APPS = TERMINALS + (
 SCRIPT_FILE = re.compile(r"\.(command|terminal|sh|zsh|scpt|workflow|tool)\W*$")
 PRESSABLE = ACTIONABLE - EDITABLE
 UNKNOWN = {"role": "AXUnknown"}  # a field the list does not show
-SEARCH_ROLES = {"AXSearchField", "AXTextField", "AXComboBox"}
+SEARCH_ROLES = {"AXSearchField", "AXTextField", "AXComboBox", "AXTextArea"}
+SEARCH_WORDS = SEARCHY | {"busca"}
+NOT_SEARCH = RISKY | ASKS | {"message", "comment", "mensaje", "comentario", "command", "commands", "comando", "comandos", "reply", "responder"}  # also sends, pays, posts or runs
+QUERY = re.compile(r"\W*(q|query|what do you want to play|que quieres reproducir)\W*")  # a box named q is a search; a "Q&A" box is not
+SCHEME = re.compile(r"\W*(javascript|data|file|vbscript|blob|about|view-source|chrome|chrome-extension|devtools|filesystem|ftp|mailto|tel|sms)\s*:")  # typed as words
 LABELS = ("title", "label", "placeholder")
 ADDRESS = re.compile(r"\s*(https?|mailto):", re.IGNORECASE)
 LOCAL = re.compile(r"(?:localhost|127\.0\.0\.1)(?::\d{2,5})?/?", re.IGNORECASE)  # his own machine's dev server, nothing after it
@@ -268,9 +272,10 @@ def _secret(el: dict) -> bool:
 
 
 def _is_search(el: dict) -> bool:
-    words = words_of(_strings(el, (*LABELS, "id")))
-    named = el.get("role") == "AXSearchField" or (el.get("role") in SEARCH_ROLES and words & SEARCHY)
-    return bool(named) and not words & (RISKY | ASKS)
+    names, every = _strings(el, LABELS) or _strings(el, ("id",)), _strings(el, (*LABELS, "id"))  # the id names the box only when nothing is shown
+    hit = words_of(names) & SEARCH_WORDS or any(QUERY.fullmatch(norm(n)) for n in names)
+    named = el.get("role") == "AXSearchField" or (el.get("role") in SEARCH_ROLES and hit)
+    return bool(named) and not words_of(every) & NOT_SEARCH and not _lookalike(every)  # "sеnd" with a Cyrillic е is not told apart
 
 
 def _on_element(cmd: Command, app, table, after) -> Verdict:
@@ -316,21 +321,29 @@ def _new_line(field: dict | None, table: ElementTable | None, app: str | None) -
                 and _compact(app or "") in NOTE_APPS and not words_of(_strings(field, (*LABELS, "id"))) & CHAT)
 
 
-def _in_bar(app: str | None, after: Command | None) -> bool:
-    """Right after cmd+l in a browser the cursor is in the address bar."""
-    return bool(app and _compact(app) in BROWSERS and after is not None and after.verb == "press"
-                and plain_keys(after.args["keys"]) == {"cmd", "l"})
+def opens_bar(cmd: Command | None) -> bool:
+    """cmd+t and cmd+l: in a browser the cursor is then in the address bar."""
+    return bool(cmd and cmd.verb == "press" and plain_keys(cmd.args["keys"]) in ({"cmd", "t"}, {"cmd", "l"}))
 
 
-def _typed_address(text: str, app: str | None, after: Command | None) -> Verdict | None:
-    """A web address typed right after cmd+l in a browser, with or without one Return: judged like the open it stands for."""
-    t = re.sub(r"(?:\r\n|\r|\n)\Z", "", text, count=1)
-    if not (_in_bar(app, after) and re.search(r"[./:]", t) and not re.search(r"\s", t)):
+def _address_text(text: str) -> Verdict | None:
+    """A web address typed in the address bar, with or without one Return: judged like the open it stands for; None for a search."""
+    t = re.sub(r"(?:\r\n|\r|\n)\Z", "", re.sub(r"[\u3002\uff0e\uff61]", ".", text), count=1).strip(" ")  # Chrome trims spaces and reads these as a dot
+    if not (re.search(r"[./:]", t) and not re.search(r"\s", t)):
         return None
     if LOCAL.fullmatch(t):
         return _allow()
     scheme, host, rest = re.match(r"(https?://)?([^/]*)(.*)", t, re.IGNORECASE).groups()
     return _address((scheme or "https://").lower() + (host.lower() if host.isascii() else host) + rest, "https")
+
+
+def _bar_return(keys: set[str], app: str | None, after: Command | None) -> Verdict | None:
+    """Return after cmd+t or cmd+l and one `type` the client says went into a search field of a browser: opens an address or runs a search."""
+    into = after.args.get("into") or {} if after and after.verb == "type" else {}
+    if keys != {"return"} or _compact(app or "") not in BROWSERS or not _is_search(into):
+        return None
+    text = after.args["text"]
+    return _address_text(text) or (_ask("it runs a command, not a search") if SCHEME.match(norm(text)) else _allow())
 
 
 def typing_verdict(cmd: Command, *, app: str | None, table: ElementTable | None, after: Command | None) -> Verdict | None:
@@ -344,7 +357,7 @@ def typing_verdict(cmd: Command, *, app: str | None, table: ElementTable | None,
     if UNKNOWN in fields and table is not None and any(_secret(e) for e in table.elements.values() if e.get("role") in EDITABLE):
         return _ask("Tab may have moved into a secret field")
     text = cmd.args.get("text", "")
-    if address := _typed_address(text, app, after):
+    if address := _compact(app or "") in BROWSERS and opens_bar(after) and _address_text(text):
         return None if address.action == "allow" else address
     if not PRESSES.search(text):
         return None
@@ -427,6 +440,8 @@ def _on_press(cmd: Command, app, table, after) -> Verdict:
         return next((v for f in cur if f and f.get("role") in PRESSABLE and (v := _judge(f))), None) or _allow()
     if "return" not in keys and not ({"control", "m"} <= keys or {"control", "j"} <= keys):  # control+m/j are Return
         return _allow()
+    if v := _bar_return(keys, app, after):
+        return v
     placed = _fields(after, table)  # where a focus, press, click or typed step put the cursor
     if any(f.get("role") not in EDITABLE for f in placed):
         return _ask("Return can send or confirm", not _holds(placed, app, table))  # where the cursor went is not known
