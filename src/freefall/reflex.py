@@ -123,7 +123,7 @@ def find(text: str, *, table: ElementTable | None = None, menu: Sequence[dict] =
             return own
         if intent := _on_site(words, text, app, table) or instant.match(text, last_scroll=last_scroll, now=now, app=app, menu=menu, listed=quick.names(table)):
             try:
-                return Reflex(tuple(instant.plan(intent, *size, pointer)), "instant", not _more_may_follow(words, text, last_scroll, now))
+                return Reflex(tuple(instant.plan(intent, *size, pointer)), "instant", not (_more_may_follow(words, text, last_scroll, now) or quick.is_search(intent)))
             except instant.InstantError as exc:
                 return Reflex((), "instant", False, str(exc))
     if _NEEDS_THOUGHT.search(text.lower()):
@@ -134,7 +134,7 @@ def find(text: str, *, table: ElementTable | None = None, menu: Sequence[dict] =
         return _search_field(table, None)
     if _SEARCH_VERB.match(words):
         raw = _SEARCH_RAW.search(text)
-        query = _search_query(words) and raw and _without_place(raw.group(1), app)
+        query = _search_query(words) and raw and _without_place(quick.asked_for(raw.group(1)), app)
         return _search_field(table, query, app, menu) if query else None
     return _press(table, menu, words)
 

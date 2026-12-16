@@ -10,13 +10,15 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
-from .. import instant, reflex
+from .. import instant, quick, reflex
 from . import listen
 from .early import open_ended, words
 
 MAX_JOINED = 2
 MIN_BEFORE = 3  # words of his own sentence before an overheard command
 MAX_COMMAND = 8  # words of such a command
+SEARCH_GO_ON_S = 5.0  # words that cannot stand alone, said this soon after a search ended, go on with it
+MAX_ADDED = 4  # words of such an addition
 
 
 def _set(text: str) -> frozenset[str]:
@@ -38,6 +40,10 @@ _NOT_HIS = _set(  # a word that makes the command only a mention: "don't scroll 
 _SUBJECTS = _set(  # a short sentence that begins like this is not a noun that goes on from a request
     "i you we it he she they that this there what why how do did does is are was can could would should yes no not don let just so well oh ok okay um uh hey thanks please maybe actually"
 )
+_NOT_A_NAME = _set(
+    "who whom whose where which when and then y luego the this that these those next previous another other something undo redo first second third top last back more sorry perfecto listo"
+)  # a question, more to do, a pointing word, or an answer to a list
+_REPLACES = re.compile(r"(?:no|nope)\b[,.\s]*(?:i (?:meant|mean)\s+)?|i (?:meant|mean)\s+|quise decir\s+", re.IGNORECASE)  # "No, Hardwell": the new words, not more
 _STARTS = re.compile(r"(?:and|then|to|with|in|on|at|for|saying|that|also|about|y|que|con|en|para|diciendo)\b", re.IGNORECASE)
 
 
@@ -124,3 +130,28 @@ def new_words(text: str, h, uid: str) -> str:
     cut = [m.end() for m in re.finditer(r"\w+", clause)][len(ran) - 1]
     rest = clause[cut:].strip(" ,.;")
     return "; ".join([*parts[:i], clause[:cut], rest, *parts[i + 1 :]]) if stands_alone(rest) else text
+
+
+def _a_command(said: str) -> bool:
+    """Not more words for a search: a command, an order about "it", a stop word, a no, or noise."""
+    return stands_alone(said) or points_back(words(said)) or listen.noise(said) or bool(listen.kind(said)) or listen.not_a_request(said) or listen.says_dont(said)
+
+
+def _name(said: str) -> bool:
+    """A bare name or noun of a few words, one that cannot stand alone: "Hardwell", "from 2014", "live at Tomorrowland"."""
+    w = words(said)
+    return 0 < len(w) <= MAX_ADDED and w[0] not in _SUBJECTS | _NOT_A_NAME and "?" not in said and not re.search(r"\bplease\b", said, re.IGNORECASE) and not _a_command(said)
+
+
+def go_on(s, text: str, h, uid: str) -> str:
+    """"Hardwell" right after a search for "classic" on YouTube: the search again with both, "search youtube for classic Hardwell"
+    ("No, Hardwell" replaces the words). Anything else, or a search that ended long ago, stays as said."""
+    r = s.claude_ask or s.last_local
+    t0 = h.t0 if h.uid == uid else s.clock.now()
+    last = r and r.ended is not None and t0 - r.ended <= SEARCH_GO_ON_S and quick.last_search(r.lines())
+    fix = _REPLACES.match(text.strip())
+    said = text.strip()[fix.end() :] if fix else text.strip()
+    if not last or not _name(said):
+        return text
+    more = f"search {last[0]} for {'' if fix else last[1] + ' '}{said.strip(' .,!?')}"
+    return more if quick.search(more, None) else text

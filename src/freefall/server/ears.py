@@ -132,7 +132,7 @@ class Ears(typed.Typed):
     async def hear(self, uid, text, final, asked=()) -> None:
         if not (isinstance(uid, str) and isinstance(text, str) and isinstance(final, bool)):
             raise TypeError("invalid speech")
-        text = joins.new_words(listen.without_where(joins.overheard(text, self.s)), self.h, uid)
+        text = joins.go_on(self.s, joins.new_words(listen.without_where(joins.overheard(text, self.s)), self.h, uid), self.h, uid)
         if uid in self.closed:  # after its final, or an utterance that was replaced
             return
         await self._dont(uid, text, final)

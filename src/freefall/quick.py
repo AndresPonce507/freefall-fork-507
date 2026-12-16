@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from urllib.parse import quote
+from urllib.parse import quote, unquote_plus
 
 from .act.keys import parse_combo
 from .commands import element_name
@@ -168,6 +168,7 @@ SEARCH_PAGES = {"google": "https://www.google.com/search?q=", "youtube": "https:
                 "amazon": "https://www.amazon.com/s?k="}
 _SITE = "google|youtube|amazon"
 _SEARCHES = tuple(re.compile(p, re.IGNORECASE) for p in (
+    rf"^(?:on|in|en)\s+(?P<site>{_SITE}),?\s+(?:search|look up|find|busca(?:r)?)\s+(?:for\s+)?(?P<q>.+)$",
     rf"^(?:search|look up|find)\s+(?:on\s+|in\s+)?(?P<site>{_SITE})\s+for\s+(?P<q>.+)$",
     rf"^(?:search|look up|find)\s+(?:for\s+)?(?P<q>.+?)\s+(?:on|in)\s+(?P<site>{_SITE})$",
     r"^(?P<site>google)\s+(?P<q>.+)$",
@@ -179,14 +180,35 @@ _MORE = re.compile(r"\b(?:and|then|y|luego)\s+(?:then\s+)?(?:book|buy|order|send
                    r"|delete|post|share|message|log|sign|compra|reserva|env[ií]a|llama|abre|paga|descarga|guarda|imprime|borra|elimina|publica|comparte)\b", re.IGNORECASE)
 _PRONOUN = re.compile(r"^(?:it|this|that|them|something|eso|esto|algo)\b", re.IGNORECASE)
 MAX_QUERY_WORDS = 10
+_ASKING_FOR = re.compile(r"^(?:(?:me|us)\s+(?:algo\s+de|unos?|unas?)|(?:(?:me|us)\s+)?(?:some|an?|any)|me|us)(?:\s+|$)", re.IGNORECASE)  # "find me some X" asks for X
+
+
+def asked_for(q: str) -> str:
+    """"me some classic" -> "classic": the words he searches for, as said."""
+    return _ASKING_FOR.sub("", q.strip(), count=1)
 
 
 def _query(q: str) -> str | None:
     """His words as they go after `?q=`, or None when they read as more than a search."""
+    q = asked_for(q)
     words = q.strip(" ?,.!").split()
     if not 0 < len(words) <= MAX_QUERY_WORDS or len(q) > 80 or _MORE.search(q) or _PRONOUN.match(q.strip()) or not q.isprintable() or ";" in q:
         return None
     return "+".join(quote(w, safe=".,'-") for w in words)
+
+
+_RESULTS = tuple(SEARCH_PAGES.values())
+
+
+def is_search(intent) -> bool:
+    """The Mac opens a results page: his words may still go on, so it runs on the final text only."""
+    return any(i.kind == "open" and i.text.startswith(_RESULTS) for i in (intent, *intent.parts))
+
+
+def last_search(lines: Sequence[str]) -> tuple[str, str] | None:
+    """The site and the words of a search when it is the last thing that ran: ("youtube", "classic")."""
+    url = lines[-1].removeprefix("open ").strip('"') if lines and lines[-1].startswith("open ") else ""
+    return next(((site, unquote_plus(url[len(page) :])) for site, page in SEARCH_PAGES.items() if url.startswith(page)), None)
 
 
 def search(s: str, app: str | None) -> str | None:
@@ -228,13 +250,21 @@ def site_keys(low: str, where: str | None, table) -> tuple[str, ...] | None:
     return found.keys if found else None
 
 
-_BARE = re.compile(r"^(?:search|look up|find)\s+(?:for\s+)?(?P<q>.+)$", re.IGNORECASE)
+_BARE = re.compile(r"^(?P<verb>search|look up|find|busca(?:r)?)\s+(?:for\s+)?(?P<q>.+)$", re.IGNORECASE)
+_THING = re.compile(r"(?:button|link|tab|menu|field|page|settings?|bar|icon|box|option|boton|enlace|pestana|campo|pagina|ajustes)s?$")  # a control of the page
+_MINE = re.compile(r"(?:the|this|that|my|your|our|his|her)\s")
+
+
+def _of_the_page(verb: str, q: str) -> bool:
+    """"find the reply button", "find my last message": a thing he sees, no search."""
+    low = fold(q).lower().strip(" ?,.!")
+    return bool(_THING.search(low)) or (verb.lower() == "find" and _MINE.match(low) is not None)
 
 
 def site_search(s: str, where: str | None) -> str | None:
     """"search lofi" on a page of a site with its own search: that site's results, not Google's."""
     found = _BARE.match(s)
-    if where not in SEARCH_PAGES or not found or _found(fold(s).lower()) or any(p.match(s) for p in _SEARCHES):
+    if where not in SEARCH_PAGES or not found or _found(fold(s).lower()) or any(p.match(s) for p in _SEARCHES) or _of_the_page(found["verb"], found["q"]):
         return None
     query = _query(found["q"])
     return SEARCH_PAGES[where] + query if query else None
