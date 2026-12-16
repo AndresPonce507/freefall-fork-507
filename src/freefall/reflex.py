@@ -39,7 +39,7 @@ ROLE_WORDS = {
 }
 ARTICLES = frozenset({
     "the", "a", "an", "my", "this", "that", "please", "to", "as", "and", "of", "it", "me", "now",
-    "el", "la", "los", "las", "un", "una", "en", "al", "del", "este", "esta", "ese", "esa",
+    "el", "la", "los", "las", "un", "una", "en", "al", "del", "este", "esta", "ese", "esa", "esto", "eso",
 })
 ROLE_NOUNS = frozenset({"button", "link", "field", "box", "bar", "icon", "menu", "option", "item", "row", "checkbox", "toggle", "switch"})
 KINDS = {  # the kind of thing a word names: said or named, it never counts as part of the name, but two different kinds never match
@@ -61,6 +61,8 @@ SAME_THING = (  # everyday words for one button or menu item
      "obtener correo nuevo", "obtener correo", "buscar correo nuevo"),
     ("full screen", "fullscreen", "enter full screen", "pantalla completa", "entrar en pantalla completa"),
     ("preferences", "settings", "preferencias", "ajustes", "configuracion"),
+    ("undo", "deshacer", "deshaz"), ("redo", "rehacer", "rehaz"), ("copy", "copia", "copiar"), ("paste", "pega", "pegar"), ("cut", "corta", "cortar"),
+    ("select all", "selecciona todo", "seleccionar todo"), ("reply", "responde", "responder"), ("send", "enviar", "envia"),
 )
 ONE_WAY = {  # "archive this email" is the Archive button, and never Delete
     "archive email": ("archive",), "archive mail": ("archive",), "delete email": ("delete",), "delete mail": ("delete",),
@@ -69,12 +71,12 @@ ONE_WAY = {  # "archive this email" is the Archive button, and never Delete
 }
 FOCUS_SEARCH_WORDS = frozenset({"search", "search field", "the search field"})
 PRESS_VERBS = (
-    r"(?:click|press|tap|hit|push|select|choose|pick|toggle|activate|add"
+    r"(?:click|press|tap|hit|push|select|choose|pick|toggle|activate|add|start"
     r"|haz\s+clic\s+en|haz\s+click\s+en|click\s+en|presiona|pulsa|toca|selecciona)(?:\s+on)?"
 )
 NAV_VERBS = (
     r"(?:go\s+to|goto|go|switch\s+to|open|show|take\s+me\s+to|navigate\s+to"
-    r"|jump\s+to|bring\s+up|ve\s+a|abre|muestra|ir\s+a)"
+    r"|jump\s+to|bring\s+up|ve\s+a|abre|abreme|muestra|ir\s+a)"
 )
 SEARCH_VERBS = r"(?:search|look\s+up|busca(?:r)?)(?:\s+for)?"
 _VERB_OBJECT = re.compile(rf"^(?:{PRESS_VERBS}|{NAV_VERBS})\s+(.+)$")
@@ -243,7 +245,8 @@ def _press(table: ElementTable | None, menu: Sequence[dict], words: str) -> Refl
     shown = {option.key for option in elements}
     options = elements + [o for o in map(_menu_option, menu) if o.key not in shown]
     spoken = list(dict.fromkeys((target, _phrase(words))))
-    best = _pick(options, spoken, frozenset().union(*(_ALIASES.get(" ".join(p.words), ()) for p in spoken)), roles)
+    owners = _owners(options) if _VERB_OBJECT.match(words) else {}  # a short name needs a verb: a bare word is not a request
+    best = _pick(options, spoken, frozenset().union(*(_ALIASES.get(" ".join(p.words), ()) for p in spoken)), roles, owners)
     if best is None or best.lines is None or not best.enabled:
         return None
     return Reflex(best.lines, best.kind, best.early)
@@ -293,11 +296,12 @@ def _menu_option(item: dict) -> _Option:
     )
 
 
-def _pick(options: list[_Option], phrases: list[_Phrase], aliases: frozenset[tuple[str, ...]], roles: set[str]) -> _Option | None:
+def _pick(options: list[_Option], phrases: list[_Phrase], aliases: frozenset[tuple[str, ...]], roles: set[str],
+          owners: dict[str, set]) -> _Option | None:
     """The one clear best option, or None when the best is weak or tied."""
     scored = []
     for option in options:
-        score, phrase = _best_for(option, phrases, aliases, roles)
+        score, phrase = _best_for(option, phrases, aliases, roles, owners)
         if score > 0:
             scored.append((score, option, phrase))
     scored.sort(key=lambda found: found[0], reverse=True)
@@ -306,12 +310,14 @@ def _pick(options: list[_Option], phrases: list[_Phrase], aliases: frozenset[tup
     if len(scored) > 1 and scored[0][0] - scored[1][0] < LEAD:
         return None
     _, best, phrase = scored[0]
-    return None if _loose_and_risky(best, phrase) else best
+    short = phrase is not _EXACT and _match_score(phrase.words, best.named.words) < MIN_SCORE
+    return None if _loose_and_risky(best, phrase, short) else best
 
 
-def _best_for(option: _Option, phrases: list[_Phrase], aliases: frozenset[tuple[str, ...]], roles: set[str]) -> tuple[float, _Phrase]:
+def _best_for(option: _Option, phrases: list[_Phrase], aliases: frozenset[tuple[str, ...]], roles: set[str],
+              owners: dict[str, set]) -> tuple[float, _Phrase]:
     """The best score any spoken phrase gives this option, and the phrase; another name for it counts as said exactly."""
-    score, phrase = max(((_score(option, p, roles), p) for p in phrases), key=lambda pair: pair[0])
+    score, phrase = max(((_score(option, p, roles, owners), p) for p in phrases), key=lambda pair: pair[0])
     if option.named.words in aliases and not option.named.kinds and (exact := 1 - _role_penalty(option, roles)) > score:
         return exact, _EXACT
     return score, phrase
@@ -321,11 +327,13 @@ def _role_penalty(option: _Option, roles: set[str]) -> float:
     return ROLE_PENALTY if roles and option.role not in roles else 0.0
 
 
-def _score(option: _Option, spoken: _Phrase, roles: set[str]) -> float:
+def _score(option: _Option, spoken: _Phrase, roles: set[str], owners: dict[str, set]) -> float:
     named = option.named
     if spoken.kinds and named.kinds and spoken.kinds.isdisjoint(named.kinds):
         return 0.0  # "new folder" is never "New Tab"
     base = _match_score(spoken.words, named.words)
+    if 0 < base < MIN_SCORE and _alone(spoken.words, option.key, owners):
+        base = MIN_SCORE  # "carlos" is "Carlos Ruiz" when no other listed name has the word
     if base:
         base -= _role_penalty(option, roles)
     if base and spoken.kinds - named.kinds - FREE_KINDS - _ROLE_KINDS.get(option.role, _NO_KINDS):
@@ -333,12 +341,31 @@ def _score(option: _Option, spoken: _Phrase, roles: set[str]) -> float:
     return base
 
 
-def _loose_and_risky(option: _Option, spoken: _Phrase) -> bool:
-    """A name that sends, deletes or closes never gets pressed because a word he said was skipped: "send the file" is not "Send"."""
-    if not spoken.soft - option.named.soft:
+def _loose_and_risky(option: _Option, spoken: _Phrase, short: bool = False) -> bool:
+    """A name that sends, deletes or closes never gets pressed because a word he said was skipped: "send the file" is not "Send".
+    A short name ("send" for "Send Later") is as loose: whatever the guard would ask about must be said in full."""
+    if not (short or spoken.soft - option.named.soft):
         return False
-    verdict = judge_name(option.name)  # one that waits for his Yes is safe: only a countdown can go ahead alone
-    return bool(verdict and verdict.auto) or not CLOSING.isdisjoint(option.named.words)
+    verdict = judge_name(option.name)  # skipped words: one that waits for his Yes is safe, only a countdown goes ahead alone
+    return bool(verdict if short else verdict and verdict.auto) or not CLOSING.isdisjoint(option.named.words)
+
+
+def _stem(word: str) -> str:
+    return word.removesuffix("s")
+
+
+def _owners(options: list[_Option]) -> dict[str, set]:
+    """Which things carry each word in their names."""
+    owners: dict[str, set] = {}
+    for option in options:
+        for word in option.named.words:
+            owners.setdefault(_stem(word), set()).add(option.key)
+    return owners
+
+
+def _alone(words: Sequence[str], key: tuple, owners: dict[str, set]) -> bool:
+    """Every word he said is in this one name and in no other listed name."""
+    return bool(owners) and all(owners.get(_stem(word)) == {key} for word in words)
 
 
 def _key(named: _Phrase) -> tuple:

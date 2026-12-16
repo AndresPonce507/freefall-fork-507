@@ -115,7 +115,7 @@ def test_a_web_address_is_opened_by_the_mac_alone_in_the_browser_he_names():
         "type",
         "open",
         "go to Zillow",
-        "type um hello",  # a filler, a repeated or a spoken key word is not text
+        "type hello um world",  # a filler inside his text is not stripped: Claude gets it
         "type type hello",
         "type este",  # "este" alone is a filler; words after it make it text
         "type hello press enter",
@@ -534,3 +534,49 @@ def test_volume_mute_and_play_words_run_on_the_mac_at_once():
     assert quick.names(page) == {"play", "k"} and not quick.names(None)
     assert instant.match("play", listed=quick.names(page)) is None  # the page's own Play button is listed: it wins
     assert said("pause", "Safari") == ["press playpause"] and instant.match("next song", listed=frozenset({"play"})) is not None
+
+
+# ------------------------------------------------------------------ round 10: words slightly off
+def test_apps_open_however_he_says_it(monkeypatch):
+    monkeypatch.setattr("freefall.apps.installed", lambda: ["Messages", "Mail", "Notes", "Calendar", "Safari", "Google Chrome", "WhatsApp", "ChatGPT", "1Password", "Claude"])
+    for text, lines in (
+        ("open message", ['open "Messages"']), ("opens messages", ['open "messages"']), ("open, messages", ['open "messages"']),
+        ("I need you to open Messages", ['open "Messages"']), ("um open uh Chrome", ['open "Chrome"']), ("puedes abrir mensajes", ['open "mensajes"']),
+        ("ábreme Safari", ['open "Safari"']), ("open chat GPT", ['open "ChatGPT"']), ("open whats app", ['open "WhatsApp"']),
+        ("open the one password", ['open "1Password"']), ("open cloud desktop", ['open "Claude"']), ("open chat gpt dot com", ['open "https://chatgpt.com"']),
+        ("go to my calendar", ['open "Calendar"']), ("open Safari and Notes", ['open "Safari"', 'open "Notes"']),
+    ):
+        assert said(text) == lines, text
+    for text in ("open the door, please", "I need you to open Messages and text Ana", "open notes about the meeting", "open Safari and check for new mail"):
+        assert said(text) is None, text  # room talk, or more than an app: Claude's
+    assert instant.match("go to settings", listed=frozenset({"settings"})) is None  # the page's own Settings button wins
+    monkeypatch.setattr("freefall.apps.installed", lambda: ["Chat GPT", "Chat-GPT"])
+    assert said("open chatgpt") is None  # two that fit: Claude's
+
+
+def test_small_everyday_phrases_run_at_once():
+    web = "Google Chrome"
+    for text, app, lines in (
+        ("scrolldown", None, ["scroll 320 200 0 960"]), ("zoom in a bit", web, ["press cmd+="]), ("acércalo", web, ["press cmd+="]),
+        ("page down", None, ["press pagedown"]), ("bookmark this page", web, ["press cmd+d"]), ("press the down arrow", None, ["press down"]),
+        ("Scroll up a little bit higher", None, ["scroll 320 200 0 -240"]), ("Scroll down a tiny bit higher", None, ["scroll 320 200 0 240"]),
+        ("scroll up higher", None, ["scroll 320 200 0 -960"]), ("scroll down lower", None, ["scroll 320 200 0 960"]), ("scroll a little", None, ["scroll 320 200 0 240"]),
+        ("scroll down to the bottom of the page", web, ["press cmd+down"]), ("scroll up to the top", web, ["press cmd+up"]),
+        ("baja hasta abajo del todo", web, ["press cmd+down"]), ("sube un poquito más", None, ["scroll 320 200 0 -240"]),
+        ("keep scrolling down slowly", None, ["scroll 320 200 0 120"]), ("open the second tab", web, ["press cmd+2"]), ("type um hello", None, ['type "hello"']), ("write hello how are you", None, ['type "hello how are you"']),
+    ):
+        assert said(text, app) == lines, text
+    for text, app in (("open the second tab", "Finder"), ("bookmark this page", "Notes"), ("write an email to Ana", None), ("write a poem", None),
+                      ("write me a poem", None), ("type hello um world", None), ("scroll down to the middle of the page", None), ("scroll", None), ("write your name here", None)):
+        assert said(text, app) is None, text  # the keys mean something else there, or a task: Claude's
+    from freefall.server import listen
+
+    assert listen.noise("testing one two three") and not listen.noise("two") and not listen.noise("test two of the file")
+    assert listen._SHOW_AT.match("show me where the settings are")[1] == "the settings"
+
+
+def test_no_return_right_after_opening_an_app():
+    for text in ("open Messages and press return", "abre Mensajes y presiona enter", "open Mail and press space", "open Mail and press command shift d",
+                 "open Mail and press command return", "open Mail and press control m"):
+        assert instant.match(text, app="Finder") is None, text  # Return would land on the old app's list
+    assert instant.match("open Safari and press command t", app="Finder").kind == "seq"

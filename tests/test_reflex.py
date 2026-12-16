@@ -151,3 +151,33 @@ def test_two_that_fit_equally_go_to_claude():
     assert find("open the first one", table=_screen(("AXButton", "First"))) is None
     assert find("open the chat with Ana", table=_screen(("AXRow", "Ana"), ("AXButton", "Ana"))) is None
     assert find("new email", table=_screen(("AXButton", "Compose"), ("AXButton", "New Message"))) is None
+
+
+# ------------------------------------------------------------- round 10: a short name
+def test_a_short_name_finds_the_only_button_that_fits():
+    people = _screen(("AXRow", "Ana"), ("AXRow", "Carlos Ruiz"), ("AXButton", "Send"))
+    assert find("open carlos", table=people) == _press(2)
+    assert find("carlos", table=people) is None  # a bare word is not a request
+    assert find("open Carlos", table=_screen(("AXRow", "Carlos Ruiz"), ("AXRow", "Carlos Vega"))) is None
+    assert find("open the invoice file", table=_screen(("AXRow", "invoice.pdf"), ("AXRow", "photo.jpg"))) == _press(1)
+    sessions = _screen(("AXButton", "New session"), ("AXButton", "Jarvis Mac mini"), ("AXButton", "Freefall accuracy probe"))
+    assert find("switch to the Freefall session", table=sessions) == _press(3)
+    assert find("ábreme la sesión del Mac mini", table=sessions) == _press(2)
+    assert find("start a new session", table=sessions) == _press(1)
+    steps = _screen(("AXButton", "Start"), ("AXButton", "Start Over"), ("AXButton", "Start Free Trial"))
+    assert find("start", table=steps) == _press(1)
+    assert find("start", table=_screen(("AXButton", "Start Over"), ("AXButton", "Start Free Trial"))) is None
+    assert [find(t, table=_screen(("AXButton", "Reply"))) for t in ("responde", "responder")] == [_press(1)] * 2
+    assert find("deshacer", menu=_menu(("Undo", "cmd+z"))) == Reflex(("press cmd+z",), "menu", False)
+    assert find("copia esto", menu=_menu(("Copy", "cmd+c"))) == Reflex(("press cmd+c",), "menu", False)
+    assert [find(t, table=_screen(("AXButton", "Send"))) for t in ("enviar", "haz clic en enviar")] == [_press(1)] * 2
+
+
+def test_loose_words_never_press_a_risky_button():
+    assert find("click delete", table=_screen(("AXButton", "Delete Account"))) is None
+    assert find("click delete account", table=_screen(("AXButton", "Delete Account"))) == _press(1)
+    for name in ("Send Later", "Close Window", "Pay Invoice", "Log Out"):
+        word = name.split()[0].lower()
+        assert find(f"open {word}", table=_screen(("AXButton", name))) is None, name
+    assert find("open later", table=_screen(("AXButton", "Send Later"))) is None
+    assert find("open profile", table=_screen(("AXButton", "Profile Settings"))) == _press(1)  # a plain name is fine

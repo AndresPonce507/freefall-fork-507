@@ -56,6 +56,7 @@ NOISE_WORDS = frozenset({
     "bueno", "pues", "perfect", "nice", "good", "great", "cool", "thanks", "thank", "you", "very", "much", "gracias", "muchas", "hello", "hi", "hola",
     "hey", "freefall", "testing", "test",
 })
+COUNTING = frozenset({"one", "two", "three", "1", "2", "3"})  # noise only beside "testing": alone they may answer a question
 
 
 def _fold(text: str) -> str:
@@ -154,6 +155,8 @@ def says_dont(text: str) -> bool:
 def noise(text: str) -> bool:
     """"um", "okay", "thank you", "gracias Freefall": nothing for Claude to do and nothing that stops a task."""
     heard = re.findall(r"\w+", _fold(text))
+    if {"testing", "test"}.intersection(heard):
+        heard = [w for w in heard if w not in COUNTING]  # "testing one two three"
     return bool(heard) and NOISE_WORDS.issuperset(heard)
 
 
@@ -332,7 +335,7 @@ def show_joins(earlier: str, asked: bool, now: str) -> bool:
     return shown and (asked or _CUT_SHORT.search(earlier.strip(" .,!?")) is not None or _CONTINUES.match(now.strip()) is not None)
 
 
-_SHOW_AT = re.compile(r"show me(?: where)?\s+(?!(?:how|to)\b)(.+?)(?:\s+is)?[\s.!?]*$", re.IGNORECASE)
+_SHOW_AT = re.compile(r"show me(?: where)?\s+(?!(?:how|to)\b)(.+?)(?:\s+(?:is|are))?[\s.!?]*$", re.IGNORECASE)
 
 
 def point_line(text: str, screen: Screen) -> str | None:

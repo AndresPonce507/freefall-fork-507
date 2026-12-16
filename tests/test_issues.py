@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 import threading
 import timeit
 
@@ -136,7 +137,7 @@ def test_typed_text_never_reaches_the_list(tmp_path, capsys):
     t.event("turn_done", turn=1, text='write "7654"\n', ttft_ms=1)  # `write` is `type`
     t.event("interrupt", reason='write "7654" failed (the field took 7654 badly); the rest of that turn did not run.')
     assert main(["issues"]) == 0
-    seen = capsys.readouterr().out + issues.default_path().read_text()
+    seen = re.sub(r'"build": *"[^"]*"', "", capsys.readouterr().out + issues.default_path().read_text())  # the build is a git id: it can hold any four digits
     assert not [w for w in ("4821", "hi there", "four one", "4111", "8765", "7654") if w in seen]
     p = next(p for p in listed(capsys) if "not allowed" in p["why"])
     assert main(["issues", "show", p["id"]]) == 0 and "4821" not in capsys.readouterr().out  # the run record has it; the view hides it
@@ -220,8 +221,8 @@ def test_a_card_number_he_asked_to_type_never_reaches_the_list(tmp_path, capsys,
     t.event("provider_error", error="ProviderError: other")
     t.event("refusal", kind="no_answer", reason='press "4111 1111 1111 1111": asks first')  # a click on a name that is a card number
     assert not [w for w in ("hunter", "sk-ant", "abcdefghijklm", "ghp_", "4111") if w in issues.default_path().read_text()]
-    p = next(p for p in listed(capsys) if "could not use" in p["why"])
-    assert main(["issues", "show", p["id"]]) == 0 and "hunter" not in capsys.readouterr().out  # the view of the run record hides it too
+    p = next(p for p in listed(capsys) if p["asked"] == "he gave a secret")  # a request that gave one keeps its kind and the reason's code
+    assert p["why"] == "ProviderError" and main(["issues", "show", p["id"]]) == 0 and "hunter" not in capsys.readouterr().out  # the view of the run record hides it too
     issues.write(issues.default_path(), {"at": "2026-12-15T00:00:00Z", "kind": "refused", "why": "used sk-ant-api03-abcdefghijklmnopqrstuvwxyz", "asked": "ghp_abcdefghijklmnopqrstuvwxyz0123456789"})
     assert "ghp_" not in json.dumps(listed(capsys)) and "sk-ant" not in json.dumps(listed(capsys))  # a line the app wrote, shown whole: its keys go too
 

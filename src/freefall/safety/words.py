@@ -18,20 +18,31 @@ RISKY = frozenset({
     "llamar", "book", "booking", "reserve", "reservation", "reservar", "reserva",
     "subscribe", "suscribir", "suscribirse", "suscribirme", "donate", "donar", "upgrade", "freetrial", "rent", "alquilar",
     "sell", "vender", "trade", "swap", "stake", "invest", "invertir", "bid", "pujar", "withdrawal", "unsend", "finalizarcompra",
-    "realizarpedido", "tramitarpedido", "hacerpedido", "deactivate", "desactivar", "closeaccount", "cerrarcuenta", "emptyspam",
+    "realizarpedido", "tramitarpedido", "hacerpedido", "deactivate", "desactivar", "closeaccount", "cerrarcuenta", "cierracuenta", "cierrecuenta", "emptyspam",
     "vaciarspam", "showpassword", "copypassword", "revealpassword", "mostrarcontrasena", "vercontrasena",
-    "pedir", "reservacion", "reservaciones", "compra", "compre", "paga", "pague", "contratar", "abonar", "facturar",
+    "pedir", "pedido", "reservacion", "reservaciones", "compra", "compre", "paga", "pague", "contratar", "abonar", "facturar",
     "cashout", "wiremoney", "cardnumber", "copycard",
-    "tweet", "retweet", "repost", "envia", "envialo", "manda", "mandar", "elimina", "elimine", "borra", "borre", "suprimir", "quitar",
+    "preorder", "reorder", "prebook", "ordenar", "ordena", "ordene", "acuerdo", "acepto", "acepta", "acepte", "transferencia", "deposito", "retiro", "donation", "donacion",
+    "renew", "renovar", "resubscribe", "unlink", "desvincular", "wipe", "trust", "redeem", "claim", "exchange", "otorgar", "conceder", "daracceso", "giveaccess", "fullaccess",
+    "makepublic", "hacerpublico", "hazpublico", "hazlopublico", "startsharing", "screensharing", "cashadvance", "convertcurrency", "exchangenow", "addcard", "addpeople", "addfunds",
+    "addmoney", "topup", "joinpremium", "gopremium", "getpremium", "joinpro", "gopro", "becomemember", "becomepatron", "mejoraplan", "mejorarplan", "pruebagratis",
+    "pruebagratuita", "comenzarprueba", "iniciarprueba", "hacerllamada", "hacertransferencia", "hacerdeposito", "hacerpago", "hacercompra", "hacerreserva",
+    "hacerreservacion", "hacerdonacion", "hacerenvio", "hacerorden", "redial", "ordering", "buying", "paying", "purchasing", "subscribing", "donating", "deleting", "pagando", "comprando", "eliminando", "borrando", "reservando",
+    "suscribite", "eliminate", "destroy", "purge", "shred", "aniquilar", "destruir", "basura", "gettickets", "getticket", "conseguirentradas", "debitar", "cobro", "tweet", "retweet", "repost", "envia", "envialo", "manda", "mandar", "elimina", "elimine", "borra", "borre", "suprimir", "quitar",
 })
 # Whole words after folding: "Log Out Alex…" holds "logout". Quitting one app is not here; it is his to undo.
 LOGOUTS = frozenset({"logout", "signout", "cerrarsesion", "cierrasesion", "cierresesion", "logoff", "disconnect", "desconectar",
-                       "logmeout", "signmeout"})  # these ask on a button too, not only in a menu
-LOG_VERBS = frozenset({"cerrar", "cierra", "cierre", "terminar", "termina", "finalizar", "close", "end"})  # "Cerrar la sesión": not next to each other
+                       "logmeout", "signmeout", "signoff"})  # these ask on a button too, not only in a menu
+LOG_VERBS = frozenset({"cerrar", "cierra", "cierre", "terminar", "termina", "finalizar", "close", "closes", "end", "ends", "terminate", "salir", "salga", "exit", "leave"})
+LOG_NOUNS = frozenset({"sesion", "sesiones", "session", "sessions", "cuenta", "account", "device", "devices", "dispositivo", "dispositivos"})
+FILLERS = frozenset({"me", "my", "your", "the", "this", "that", "these", "those", "a", "an", "yourself", "myself", "device", "devices", "from", "of",
+                     "la", "el", "los", "las", "lo", "un", "una", "tu", "mi", "su", "de", "del", "en", "al", "esta", "este", "dispositivo",
+                     "other", "others", "computer", "computers", "browser", "browsers", "folder", "file", "document", "album", "page", "link", "it"})  # "Sign me out", "hacer un pedido"
 ENDS = LOGOUTS | {"restart", "reiniciar", "shutdown", "apagar", "emptytrash", "emptybin", "vaciarpapelera"}
 BINS = frozenset({"bin", "junk", "deleted"})  # "Empty" next to one of these empties it for good ("trash" and "papelera" are risky alone)
 CANCELS = frozenset({"cancel", "cancelar"})  # risky only next to what it ends
-CANCELLED = frozenset({"subscription", "plan", "order", "membership", "suscripcion"})
+CANCELLED = frozenset({"subscription", "plan", "order", "membership", "suscripcion", "account", "cuenta", "booking", "reservation", "reserva", "flight",
+                       "vuelo", "ticket", "tickets", "trip", "pedido", "contract", "contrato", "service", "appointment", "cita", "policy", "poliza"})
 CHAT = frozenset({"message", "reply", "comment", "chat", "mensaje", "responder", "comentario"})
 # What goes ahead by itself after a countdown is only a send or a delete; everything else that asks waits for his Yes.
 AUTO = frozenset({"send", "post", "publish", "share", "delete", "remove", "trash", "enviar", "publicar", "compartir", "borrar",
@@ -46,7 +57,7 @@ PLAIN = AUTO | frozenset({  # the only other words a name that counts down may h
 FOREVER = frozenset({"forever", "permanently", "permanent", "permanentemente", "definitivamente", "siempre", "account", "cuenta",
                      "all", "everything", "todo", "todos"})  # deleting for good waits, like emptying the trash
 PUSH = frozenset({"now", "ahora"})  # "Book now - 320 reviews": a button with a count, not a headline
-SOFT = frozenset({"continue", "continuar", "book", "yes", "si", "ok", "trade", "swap", "stake", "invest", "rent", "install", "reset"})  # a headline holds these
+SOFT = frozenset({"continue", "continuar", "yes", "si", "ok", "trade", "swap", "stake", "invest", "rent", "install", "reset"})  # a headline holds these
 CONTENT = frozenset({"watching", "reading", "review", "reviews", "news", "trailer", "video", "videos", "article", "episode",
                      "podcast", "club", "story", "chapter", "viendo", "leyendo", "resena", "noticias", "capitulo"})
 CURRENCY = re.compile(r"[$\u20ac\u00a3\u00a5]")
@@ -66,18 +77,24 @@ HELD = ((RISKY - AUTO) | MONEY | ENDS | SECRET)  # a word of these anywhere near
 # The words of a page's title that stop a countdown: money, checkout, payment, booking, log-out and trash; not "order", "call" or "sign".
 PAGE = (MONEY | LOGOUTS | BINS) - {"tip", "total", "price", "precio"} | frozenset({
     "emptytrash", "emptybin", "vaciarpapelera", "trash", "papelera", "checkout", "pay", "pagar", "buy", "comprar", "purchase", "payment",
-    "payout", "pago", "transfer", "withdraw", "deposit", "refund", "charge", "paid", "booking", "reserve", "reservation", "reserva", "reservar"})
+    "payout", "pago", "transfer", "withdraw", "deposit", "refund", "charge", "paid", "booking", "reserve", "reservation", "reserva", "reservar", "delete", "eliminar", "borrar", "wallet", "cartera", "billetera",
+    "ticket", "tickets", "hotel", "hotels", "hoteles", "flight", "flights", "vuelo", "vuelos"})
+CONFIRM = frozenset({"confirm", "approve", "place", "sign", "agree", "authorize", "review", "submit", "complete", "finalize", "confirma", "confirmar",
+                     "aprobar", "firmar", "aceptar", "autorizar", "revisar", "realizar", "finalizar", "completar"})
+DEALS = frozenset({"order", "payment", "transaction", "contract", "booking", "purchase", "pedido", "pago", "transaccion", "contrato", "reserva", "compra",
+                   "reservation", "agreement", "transfer", "trade"})  # a title with one of each: a page that ends in a Yes
 # Showing, copying or exporting a key, token or password.
 REVEALS = frozenset({"show", "reveal", "copy", "export", "view", "unhide", "mostrar", "ver", "revelar", "copiar", "exportar"})
 SHOWN = frozenset({"password", "contrasena", "apikey", "token", "secret", "clave", "privatekey", "recoverykey", "seedphrase", "passkey",
                    "secretkey", "livekey"})
-# A step in a short name or at its start or after one of STEP_AFTER ("Place order", "Call Mom"), a thing in a sentence ("executive order").
-AMBIG = frozenset({"order", "call", "agree", "replace", "erase", "pedir", "post"})
-SURE = frozenset({"erase"})  # a step wherever it stands as a word: "era se" only reads like it
-STEP_AFTER = frozenset({"place", "complete", "finish", "finalize", "make", "review", "to", "please", "click", "tap", "press", "then", "just"})
-STEP_NEXT = frozenset({"it", "them", "this", "that", "these", "those", "the", "a", "an", "your", "my", "all", "everything", "now", "again", "today"})  # "post it"
-THING_NEXT = frozenset({"by", "of", "up", "is", "was", "has", "are"})  # "Order by date", "Call of Duty", "Order is on its way"
-ASKS_YOU = frozenset({"click", "tap", "press", "here", "your", "you", "my", "this", "these", "today", "tu", "su", "mi", "hoy", "aqui"})  # a name that talks to him is a step
+# Words that are a step on every button, menu item and click, and a thing only in a link of six words or more that is a headline ("executive order").
+AMBIG = frozenset({"order", "call", "agree", "replace", "erase", "pedir", "pedido", "post", "book", "trust", "redeem", "claim", "exchange", "ordenar", "ordena", "ordene", "acuerdo"})
+IMPERATIVES = frozenset({"compra", "paga", "pide", "comparte", "vende", "dona", "transfiere", "suscribete", "renueva", "autoriza", "permite", "confirma", "aprueba",
+                         "firma", "instala", "invita", "publica", "mejora", "retira", "deposita", "reembolsa", "alquila"})  # a Spanish command at the start of a name; elsewhere a news verb
+LEAD_IN = frozenset({"and", "to", "then", "please", "or", "can", "will", "let", "us", "you", "we", "just", "so", "now"})  # a word after these is a command
+# Everyday names that hold one, run only as the whole name.
+EVERYDAY = frozenset({"order by", "order by date", "sort order", "find and replace", "call of duty", "order of the phoenix", "post malone", "posts", "calls", "orders", "on call", "end call"})
+ASKS_YOU = frozenset({"click", "tap", "press", "here", "your", "you", "tu", "su", "aqui"})  # a name that talks to him is a command, not a title
 TITLE_OK = (SOFT - {"trade", "swap", "stake", "invest"}) | {"shutdown", "restart", "reiniciar", "apagar"}  # words a headline holds without being a step
 SEARCHY = frozenset({"search", "find", "buscar", "busqueda"})  # a form's address or URL field is not a search box
 ASKS = frozenset({"ask", "assistant", "chatgpt", "gemini", "claude", "copilot"})  # "Search or ask ...": an AI chat box
@@ -90,6 +107,7 @@ BRANDS = re.compile(r"(?<![A-Za-z])(?:MacBook|PayPal|SendGrid|SendBird|PostHog|P
 GLUE_NOUNS = frozenset({"now", "place", "complete", "message", "account", "order", "out", "money", "payment", "access", "email", "ahora", "mensaje", "cuenta",
                         "sesion", "pedido", "pago", "all", "item", "compra"})
 GLUE = frozenset(w for w in RISKY | LOGOUTS | GLUE_NOUNS if len(w) > 2)  # what a name written in one lowercase run may be made of
+AMOUNT = re.compile(r"[\d$\u20ac\u00a3\u00a5]|\b[a-z]\W+[a-z]\b", re.IGNORECASE)  # a figure, a currency sign, or "p a y"
 SITE = re.compile(r"(?<![\w.])([a-z0-9-]+)\.(com|net|org|io|co|app|ai|dev)\b")  # Booking.com is a site, not "booking"
 
 
@@ -110,51 +128,83 @@ def norm(text: str) -> str:
     return "".join(c for c in text if unicodedata.category(c) not in ("Mn", "Cf")).casefold()
 
 
-def _step(tokens: list[str], i: int, long: bool) -> bool:
-    before = tokens[max(0, i - 2): i]
-    if STEP_AFTER & set(before) or before[-1:] == ["and"] and "find" not in before:  # but "Find and Replace" is a dialog
-        return True
-    after = tokens[i + 1] if i + 1 < len(tokens) else ""
-    opens = tokens[:i] in ([], ["i"]) and after not in THING_NEXT and not (long and after.endswith("ed"))  # "Call Mom", "I agree"; not "Order restored"
-    return opens or after in STEP_NEXT
+def first_word(text: str) -> str:
+    return next(iter(re.findall(r"[a-z0-9]+", norm(text))), "")
 
 
-def nouns_in(name: str) -> set[str]:
-    """The AMBIG words that read as a thing, not a step, in this name: "Your order has shipped", "Order of the Phoenix"."""
-    tokens = re.findall(r"[a-z0-9]+", norm(name))
-    long = sum(len(t) > 1 for t in tokens) > 4
-    steps = {w for i, w in enumerate(tokens) if w in AMBIG and (w in SURE or _step(tokens, i, long))}
-    return (AMBIG if long else AMBIG & set(tokens)) - steps  # in a long name "era se" is not "erase"
+def short(text: str) -> bool:
+    return sum(len(t) > 1 for t in re.findall(r"[a-z0-9]+", norm(text))) <= 3
+
+
+def auto(names: list[str]) -> bool:
+    """Only a short plain send or delete of an everyday thing counts down; any other word in the name, a figure or a long name waits."""
+    tokens = {t for n in names for t in re.findall(r"[a-z0-9]+", norm(n))}
+    return bool(tokens & AUTO) and tokens <= PLAIN and all(short(n) for n in names) and not any(AMOUNT.search(n) for n in names)
+
+
+def session_out(names: list[str]) -> bool:
+    """A log-out in any words: a verb and a session, account or device anywhere in the name, or "log ... out"."""
+    tokens = re.findall(r"[a-z0-9]+", norm(" ".join(names)))
+    words = set(tokens)
+    return bool(words & LOG_VERBS and words & LOG_NOUNS) or any(t in ("log", "sign") and {"out", "off"} & set(tokens[i + 1: i + 7]) for i, t in enumerate(tokens))
+
+
+def everyday(name: str) -> bool:
+    return " ".join(re.findall(r"[a-z0-9]+", norm(name))) in EVERYDAY
+
+
+def page_holds(title: str) -> bool:
+    """Money, booking, log-out or trash in a page's title, or a page that ends in a Yes: a click there waits for him."""
+    return held(words_of([title]), PAGE) or confirm_page(title) or session_out([title])
+
+
+def confirm_page(title: str) -> bool:
+    """"Confirm your order", "Approve transaction": a page where one more Yes pays or signs."""
+    words = words_of([title])
+    return bool(words & CONFIRM and words & DEALS)
 
 
 def held(words: set[str], kinds: frozenset[str] = HELD) -> bool:
     return bool((words | {w.removesuffix("s") for w in words}) & kinds)
 
 
-def _plain(name: str) -> bool:
-    """No risky word but one a title often holds; no send, delete, forever, "book now" or sum of money."""
-    risk = words_of([name]) - nouns_in(name)
+def _plain(name: str, things: frozenset[str] = frozenset()) -> bool:
+    """No risky word but one a title often holds (and `things`); no send, delete, forever, "book now" or sum of money."""
+    if any(re.search("[a-z]", w) and not w.isascii() for w in re.findall(r"[^\W\d_]+", norm(name))):
+        return False  # Latin and other letters in one word: "S\u0435nd" only looks like a title
+    risk = words_of([name]) - things
     push = risk & PUSH and risk & TITLE_OK  # "Book now - 320 reviews"; "Now That's What I Call Music" is a name
-    return not held(risk - TITLE_OK) and not push and not risk & (AUTO | CANCELS | FOREVER) and not CURRENCY.search(name)
+    return not (risk - TITLE_OK) & HELD and not push and not risk & (AUTO | CANCELS | FOREVER) and not CURRENCY.search(name)
 
 
-def is_headline(name: str) -> bool:
-    """Five words or more that do not open on a risky one: a title, not a step."""
-    tokens = [t for t in re.findall(r"[a-z0-9]+", norm(name)) if len(t) > 1]
-    risk = words_of([name]) - nouns_in(name)
-    return len(tokens) >= 5 and not held({tokens[0]} & risk) and not (risk & ASKS_YOU and risk & (SOFT | LOG_VERBS)) and _plain(name)
+def is_headline(name: str, things: frozenset[str] = AMBIG) -> bool:
+    """Six words or more, not opening on a risky one, no price, nothing said to him: a title, where an order or a call is a thing."""
+    every = re.findall(r"[a-z0-9]+", norm(name))
+    tokens = [t for t in every if len(t) > 1]
+    starts = set(re.findall(r"[?!:.,;&\u2013\u2014-]\s*([a-z0-9]+)", norm(name))) | set(every[:1])  # "Your order has shipped" is a sentence; "Place your order" is not
+    asked = {w for i, w in enumerate(every) if (i < 2 or every[i - 1] in LEAD_IN) and every[i + 1: i + 2] not in (["of"], ["by"])} | starts  # "Quick order", "and order", "? Book"
+    things = things - asked
+    says = ASKS_YOU & (set(tokens) - starts)
+    return len(tokens) >= 6 and not held({tokens[0]} & (words_of([name]) - things), HELD | IMPERATIVES) and not says and _plain(name, things) and not session_out([name])
 
 
-def is_content(name: str) -> bool:
-    """A headline or video title: a content word or a long sentence, and no risky word but one a title often holds."""
-    return bool(words_of([name]) & CONTENT) and _plain(name) or is_headline(name)
+def is_content(name: str, things: frozenset[str] = frozenset()) -> bool:
+    """A headline or video title: a content word or a long sentence, and no risky word but one a title often holds
+    (`things` only where the click lands on a listed link: at a bare point every word is a step)."""
+    return bool(words_of([name]) & CONTENT) and _plain(name) or is_headline(name, things)
+
+
+def _site(m: re.Match[str]) -> str:
+    """"Booking.com" and "Checkout.com" are one name; "Pay.com" on a button still says pay."""
+    return m[0] if m[1] in RISKY - {"booking", "checkout"} else m[1] + m[2]
 
 
 def words_of(texts: list[str]) -> set[str]:
     out: set[str] = set()
     for text in texts:
-        tokens = re.findall(r"[a-z0-9]+", SITE.sub(r"\1\2", norm(text)))
+        tokens = re.findall(r"[a-z0-9]+", SITE.sub(_site, norm(text)))
         # Pairs and threes catch "Check out" and "Social security number"; the joined name catches "S e n d"; _glued, "booknow".
-        out |= set(tokens) | {a + b for a, b in pairwise(tokens)} | {a + b + c for a, b, c in zip(tokens, tokens[1:], tokens[2:])}
+        out |= set(tokens) | {a + b for a, b in pairwise(tokens) if (a, b) != ("era", "se")} | {a + b + c for a, b, c in zip(tokens, tokens[1:], tokens[2:])}
         out |= {"".join(tokens)} | {p for t in tokens if len(t) > 5 for p in _glued(t)}
+        out |= {a + tokens[i + k] for i, a in enumerate(tokens) for k in (2, 3, 4) if i + k < len(tokens) and set(tokens[i + 1: i + k]) <= FILLERS}  # "sign me out"
     return out

@@ -69,14 +69,21 @@ ROWS = (
     _row(r"(?:reload|refresh|recarga|recargar|refresca|refrescar|actualiza|actualizar)(?: (?:the|this|that|it|la|esta|esto))?(?: (?:page|tab|pagina))?", "cmd+r",
          ("reload this page", "reload page", "reload"), WEB),
     _row(rf"(?:find|search|busca|buscar)(?: (?:on|in|en))? {_THE}(?:page|pagina)", "cmd+f", ("find", "find on page"), WEB),
-    _row(r"(?:(?:go|scroll|jump) (?:back )?to (?:the )?top(?: of (?:the |this )?page)?|(?:the )?top of (?:the |this )?page"
-         r"|(?:ve|vete|sube)(?: hasta| a| al)? (?:el |la )?(?:inicio|principio|arriba|parte de arriba)(?: de la pagina)?)", "cmd+up", (), WEB),
-    _row(r"(?:(?:go|scroll|jump) to (?:the )?bottom(?: of (?:the |this )?page)?|(?:the )?bottom of (?:the |this )?page"
-         r"|(?:ve|vete|baja)(?: hasta| a| al)? (?:el |la )?(?:final|fin|abajo|parte de abajo)(?: de la pagina)?)", "cmd+down", (), WEB),
+    _row(r"(?:(?:go|scroll|jump) (?:(?:back|up) )?to (?:the )?top(?: of (?:the |this )?page)?|(?:the )?top of (?:the |this )?page"
+         r"|(?:ve|vete|sube)(?: hasta| a| al)? (?:el |la )?(?:inicio|principio|arriba|parte de arriba)(?: de la pagina)?(?: del todo)?)", "cmd+up", (), WEB),
+    _row(r"(?:(?:go|scroll|jump) (?:down )?to (?:the )?bottom(?: of (?:the |this )?page)?|(?:the )?bottom of (?:the |this )?page"
+         r"|(?:ve|vete|baja)(?: hasta| a| al)? (?:el |la )?(?:final|fin|abajo|parte de abajo)(?: de la pagina)?(?: del todo)?)", "cmd+down", (), WEB),
     _row(r"(?:(?:go|make it|put it|enter|exit|leave|toggle|ponlo en|pon|sal de|salir de) )?(?:full ?screen|pantalla completa)(?: mode)?",
          "control+cmd+f", ("enter full screen", "exit full screen"), ANY),
+    _row(rf"bookmark {_THE}(?:page|tab)|add (?:a )?bookmark|(?:bookmark|marca|agrega|guarda) {_THE}(?:pagina|pestana)(?: (?:en|a) (?:marcadores|favoritos))?", "cmd+d",
+         ("bookmark this tab", "bookmark this page", "add bookmark"), WEB),
+    _row(r"page down|pagina abajo", "pagedown", (), ANY),
+    _row(r"page up|pagina arriba", "pageup", (), ANY),
     *MEDIA,
 )
+NTH = {w: str(i % 8 + 1) for i, w in enumerate(
+    ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "primera", "segunda", "tercera", "cuarta", "quinta", "sexta", "septima", "octava"))}
+_NTH_TAB = re.compile(rf"(?:(?:open|go to|switch to|abre|ve a) )?{_THE}(?:({'|'.join(NTH)}) (?:tab|pestana)|(?:tab|pestana) ([1-9]))")
 
 
 def words_of(app: str | None) -> set[str]:
@@ -101,6 +108,8 @@ def names(table) -> frozenset[str]:
 
 def row(low: str, app: str | None, menu: Sequence[dict] = (), listed: frozenset = frozenset()) -> tuple[str, ...] | None:
     """The keys a whole quick phrase presses in `app`, or None: not a quick phrase, or one the keys do not mean there."""
+    if (nth := _NTH_TAB.fullmatch(low)) and words_of(app) & WEB:  # cmd+2 is the second tab in a browser
+        return ("cmd", NTH.get(nth[1] or "", nth[2]))
     found = next((r for r in ROWS if r.phrase.fullmatch(low)), None)
     if found is None or found.gives_way & listed:
         return None
@@ -114,7 +123,7 @@ def row(low: str, app: str | None, menu: Sequence[dict] = (), listed: frozenset 
 _SPANISH = tuple((re.compile(p, re.IGNORECASE), r) for p, r in (
     (r"^escribe\s+", "type "),
     (r"^(?:presiona|pulsa|oprime|aprieta)\s+(?:la\s+tecla\s+)?", "press "),
-    (r"^(?:abre|abrir)\s+(?:(?:la|el)\s+(?:aplicaci[oó]n|carpeta)\s+(?:de\s+)?|(?:las?|los|el|mi)\s+)?", "open "),
+    (r"^(?:[aá]bre(?:me)?|abrir)\s+(?:(?:la|el)\s+(?:aplicaci[oó]n|carpeta)\s+(?:de\s+)?|(?:las?|los|el|mi)\s+)?", "open "),
     (r"^(?:ve|vete|ir|navega|cambia)\s+(?:a|al)\s+", "go to "),
 ))
 KEYS_ES = {"comando": "cmd", "opcion": "option", "mayuscula": "shift", "mayusculas": "shift", "espacio": "space", "retorno": "return"}

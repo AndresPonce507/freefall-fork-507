@@ -21,6 +21,8 @@ ALIASES = {
     "mensajes": "Messages", "correo": "Mail", "notas": "Notes", "calendario": "Calendar", "contactos": "Contacts", "mapas": "Maps",
     **{m: f"Microsoft {m}" for m in ("word", "excel", "powerpoint", "outlook", "teams", "onenote")},
 }
+HEARD_AS = {"cloud": "claude"}  # the ear writes Claude as "cloud"
+NUMBERS = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9"}
 
 
 def _apps_in(folder: str) -> list[str]:
@@ -47,12 +49,36 @@ def _words(text: str) -> list[str]:
     return re.findall(r"[a-z0-9]+", fold(text).lower())
 
 
+def _spoken(name: str) -> list[str]:
+    return [w for w in _words(name) if w not in ("the", "app", "desktop")] or _words(name)
+
+
+def _runs_to(said: str, named: str) -> bool:
+    """The same letters run together, give or take a plural s."""
+    return said in (named, named + "s", named.removesuffix("s"))
+
+
+def resolve(name: str, loose: bool = False, names: list[str] | None = None) -> str | None:
+    """The one installed app `name` means: its own name, an everyday name, or the one app whose name holds every word.
+
+    `loose` also takes the one app whose letters, run together, are what he said: "whats app", "chat gpt", "one password", "message", "cloud" for Claude.
+    """
+    names = (installed() if names is None else names) or []
+    spoken = _spoken(name)
+    if exact := next((n for n in names if n.lower() == name.lower()), None):
+        return exact
+    if (alias := ALIASES.get(" ".join(spoken))) in names:
+        return alias
+    squeezed = len("".join(spoken)) > 2
+    holding = [n for n in set(names) if set(spoken) <= set(_words(n))]
+    if squeezed and len(holding) == 1:
+        return holding[0]
+    heard = {k for ws in (spoken, [*spoken, "app"]) for k in ("".join(ws), "".join(HEARD_AS.get(w, NUMBERS.get(w, w)) for w in ws))}
+    runs = {n.lower(): n for n in names if any(_runs_to(k, "".join(_words(n))) for k in heard)}
+    return next(iter(runs.values())) if loose and squeezed and len(runs) == 1 else None
+
+
 def opens(name: str) -> bool:
     """True when the Mac can find `name`: a web address, a path, a home folder, or an installed app (its own name, an everyday name, or the one app whose name holds every word)."""
     names = installed()
-    if names is None or "/" in name or name.lower() in FOLDERS:
-        return True
-    spoken = [w for w in _words(name) if w not in ("the", "app", "desktop")] or _words(name)
-    if any(n.lower() == name.lower() for n in names) or ALIASES.get(" ".join(spoken)) in names:
-        return True
-    return len("".join(spoken)) > 2 and sum(set(spoken) <= set(_words(n)) for n in set(names)) == 1
+    return names is None or "/" in name or name.lower() in FOLDERS or resolve(name, names=names) is not None

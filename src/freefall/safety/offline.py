@@ -18,28 +18,31 @@ from ..commands import Command
 from ..elements import ACTIONABLE, EDITABLE, ElementTable
 from .addresses import plain_address
 from .words import (
+    AMBIG,
     ASKS,
-    ASKS_YOU,
-    AUTO,
     BINS,
     CANCELLED,
     CANCELS,
     CHAT,
+    CURRENCY,
     ENDS,
-    LOG_VERBS,
+    IMPERATIVES,
     LOGOUTS,
-    PAGE,
-    PLAIN,
     REVEALS,
     RISKY,
     SEARCHY,
     SECRET,
     SHOWN,
+    auto,
+    everyday,
+    first_word,
     held,
     is_content,
     is_headline,
     norm,
-    nouns_in,
+    page_holds,
+    session_out,
+    short,
     words_of,
 )
 
@@ -62,7 +65,8 @@ SENSITIVE_APPS = TERMINALS + (
 SCRIPT_FILE = re.compile(r"\.(command|terminal|sh|zsh|scpt|workflow|tool)\W*$")
 PRESSABLE = ACTIONABLE - EDITABLE
 UNKNOWN = {"role": "AXUnknown"}  # a field the list does not show
-SEARCH_ROLES = {"AXSearchField", "AXTextField", "AXComboBox", "AXTextArea"}
+SEARCH_ROLES = {"AXSearchField", "AXTextField", "AXComboBox"}
+AREA_SEARCH = re.compile(r"\W*(search|buscar|busca|q|query|search google or type a url|search or type a url|buscar en google o escribir una url)\W*")  # a text area that is a search box
 SEARCH_WORDS = SEARCHY | {"busca"}
 NOT_SEARCH = RISKY | ASKS | {"message", "comment", "mensaje", "comentario", "command", "commands", "comando", "comandos", "reply", "responder"}  # also sends, pays, posts or runs
 QUERY = re.compile(r"\W*(q|query|what do you want to play|que quieres reproducir)\W*")  # a box named q is a search; a "Q&A" box is not
@@ -73,7 +77,6 @@ LOCAL = re.compile(r"(?:localhost|127\.0\.0\.1)(?::\d{2,5})?/?", re.IGNORECASE) 
 BROWSERS = frozenset({"safari", "googlechrome", "chrome", "firefox", "arc", "microsoftedge", "bravebrowser", "brave", "opera", "vivaldi"})
 MAIL_FIELDS = frozenset({"to", "cc", "bcc", "subject", "body"})
 SIGN_IN = re.compile(r"\bsign\W*in\b")  # a sign-in button is not the word sign
-AMOUNT = re.compile(r"[\d$\u20ac\u00a3\u00a5]|\b[a-z]\W+[a-z]\b", re.IGNORECASE)  # a figure, a currency sign, or "p a y"
 
 
 @dataclass
@@ -103,18 +106,8 @@ def _labels(el: dict) -> list[str]:
     return _strings(el, LABELS if el.get("role") in EDITABLE else (*LABELS, "value"))
 
 
-def _short(text: str) -> bool:
-    return sum(len(t) > 1 for t in re.findall(r"[a-z0-9]+", norm(text))) <= 3
-
-
 def _lookalike(names: list[str]) -> bool:
     return any(c.isalpha() and not c.isascii() for n in names for c in norm(n))
-
-
-def _auto(names: list[str]) -> bool:
-    """Only a plain send or delete of an everyday thing counts down; any other word in the name, or a figure, waits."""
-    tokens = {t for n in names for t in re.findall(r"[a-z0-9]+", norm(n))}
-    return bool(tokens & AUTO) and tokens <= PLAIN and not any(AMOUNT.search(n) for n in names)
 
 
 OCR_SWAPS = (str.maketrans("01|358", "ollesb"), str.maketrans("01|358", "oiiesb"))  # what the fast reader mixes up
@@ -122,9 +115,11 @@ OCR_SWAPS = (str.maketrans("01|358", "ollesb"), str.maketrans("01|358", "oiiesb"
 
 def _long_text(el: dict, name: str) -> bool:
     """A long text is content, not a control: a row's words past three, a link's headline (a read word may be a button)."""
+    if session_out([name]):  # a log-out sentence is a control however long it is
+        return False
     if el.get("role") == "AXLink":
         return is_headline(name)
-    return el.get("role") in CONTENT_ROLES and el.get("read") is not True and not _short(name)
+    return el.get("role") in CONTENT_ROLES and el.get("read") is not True and not short(name)
 
 
 def _readable(el: dict) -> list[str]:
@@ -134,20 +129,13 @@ def _readable(el: dict) -> list[str]:
     return labels
 
 
-def _session_out(words: set[str], names: list[str]) -> bool:
-    """"Close session" and "Cerrar la sesión de tu cuenta" log out; "Stocks end session higher" is a headline."""
-    first = lambda n: next(iter(re.findall(r"[a-z0-9]+", norm(n))), "")
-    shaped = any(_short(n) or first(n) in LOG_VERBS for n in names) or words & ASKS_YOU  # or it talks to him: "close the session here"
-    return bool(words & {"sesion", "session"} and words & LOG_VERBS and shaped)
-
-
 def _by_words(el: dict, labels: list[str], ids: list[str]) -> Verdict | None:
+    labels = [n for n in labels if not everyday(n)]
     read = lambda names: [SIGN_IN.sub("signin", norm(n)) for n in names]
     words = words_of(read(labels + ids))
-    acts = words - set().union(*map(nouns_in, labels)) | words_of(read(ids))  # "executive order" is a thing; an id is never a sentence
-    if acts & RISKY or (words & CANCELS and words & CANCELLED) or "empty" in words and words & BINS:
-        return _ask("its name says it could send, pay, delete or confirm", _auto(labels + ids))
-    if words & LOGOUTS or _session_out(words, labels + ids) or el.get("role") == "AXMenuItem" and words & ENDS:
+    if words & RISKY or {first_word(n) for n in labels} & IMPERATIVES or any(CURRENCY.search(n) and short(n) for n in labels) or (words & CANCELS and words & CANCELLED) or "empty" in words and words & BINS:
+        return _ask("its name says it could send, pay, delete or confirm", auto(labels + ids))
+    if words & LOGOUTS or session_out(labels + ids) or el.get("role") == "AXMenuItem" and words & ENDS:
         return _ask("it logs out, restarts, shuts down or empties the trash")
     if words & REVEALS and held(words, SHOWN):
         return _ask("it shows, copies or exports a password, key or token")
@@ -214,7 +202,8 @@ def _at(table: ElementTable | None, x: int, y: int, name: str | None = None, aut
     """A click's verdict: the listed element decides; the name Claude gave (stricter, as a menu item) only adds caution,
     and stands in for a listed element with no name."""
     hits = [e for e in _hits(table, x, y) if not name or _labels(e)]
-    given = _judge({"role": "AXMenuItem", "title": name, "read": True}) if name and not is_content(name) else None
+    link = AMBIG if any(e.get("role") == "AXLink" for e in hits) else frozenset()
+    given = _judge({"role": "AXMenuItem", "title": name, "read": True}) if name and not is_content(name, link) else None
     if not hits:
         reason = "nothing listed at that point, so it cannot be told what is there"
         return given or (_allow() if name else _ask(reason, auto))
@@ -271,10 +260,13 @@ def _secret(el: dict) -> bool:
     return "secure" in str(el.get("role")).casefold() or bool(words_of(_strings(el, (*LABELS, "id"))) & SECRET)
 
 
-def _is_search(el: dict) -> bool:
+def _is_search(el: dict, app: str | None = None) -> bool:
     names, every = _strings(el, LABELS) or _strings(el, ("id",)), _strings(el, (*LABELS, "id"))  # the id names the box only when nothing is shown
-    hit = words_of(names) & SEARCH_WORDS or any(QUERY.fullmatch(norm(n)) for n in names)
-    named = el.get("role") == "AXSearchField" or (el.get("role") in SEARCH_ROLES and hit)
+    if el.get("role") == "AXTextArea":  # only a plain search name, in a browser
+        named = _compact(app or "") in BROWSERS and bool(names) and all(AREA_SEARCH.fullmatch(norm(n)) for n in names)
+    else:
+        hit = words_of(names) & SEARCH_WORDS or any(QUERY.fullmatch(norm(n)) for n in names)
+        named = el.get("role") == "AXSearchField" or (el.get("role") in SEARCH_ROLES and hit)
     return bool(named) and not words_of(every) & NOT_SEARCH and not _lookalike(every)  # "sеnd" with a Cyrillic е is not told apart
 
 
@@ -303,14 +295,14 @@ def _on_mouse_hold(cmd: Command, app, table, after) -> Verdict:
 def _holds(fields: list[dict | None], app: str | None, table: ElementTable | None) -> bool:
     """Money, a secret or a log-out in the field, the click name or the app, or money, booking, log-out or trash in the page's title: it waits for him."""
     texts = [t for f in fields if f for t in _strings(f, (*LABELS, "id", "value"))] + [app or ""]
-    title = table is not None and held(words_of([table.title]), PAGE)  # an empty list is falsy, its title still counts
+    title = table is not None and page_holds(table.title)  # an empty list is falsy, its title still counts
     return held(words_of(texts)) or title or any(f and _secret(f) for f in fields)  # but a title holds money, booking, log-out and trash words only
 
 
 def _return_verdict(field: dict | None, app: str | None, why: str = "Return can send or confirm",
                     held: bool = False) -> Verdict | None:
     """What a Return does in this field: None when it only runs a search or opens an address."""
-    if field and _is_search(field) and not _terminal(app) and not (held and field.get("given")):
+    if field and _is_search(field, app) and not _terminal(app) and not (held and field.get("given")):
         return None
     return _ask(why, not held and not _terminal(app))
 
@@ -340,7 +332,7 @@ def _address_text(text: str) -> Verdict | None:
 def _bar_return(keys: set[str], app: str | None, after: Command | None) -> Verdict | None:
     """Return after cmd+t or cmd+l and one `type` the client says went into a search field of a browser: opens an address or runs a search."""
     into = after.args.get("into") or {} if after and after.verb == "type" else {}
-    if keys != {"return"} or _compact(app or "") not in BROWSERS or not _is_search(into):
+    if keys != {"return"} or _compact(app or "") not in BROWSERS or not _is_search(into, app):
         return None
     text = after.args["text"]
     return _address_text(text) or (_ask("it runs a command, not a search") if SCHEME.match(norm(text)) else _allow())

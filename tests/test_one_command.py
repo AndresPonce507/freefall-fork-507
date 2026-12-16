@@ -38,7 +38,7 @@ def test_a_new_command_replaces_the_running_request(monkeypatch):
 def test_the_rest_of_a_sentence_still_joins(monkeypatch):
     claude = Spy(delay_s=0.8)
     use_claude(monkeypatch, claude)
-    monkeypatch.setattr(apps, "opens", lambda name: False)  # "open Safari" goes to Claude here, so the rest has a request to join
+    monkeypatch.setattr(apps, "installed", list)  # no app by that name: "open Safari" goes to Claude here, so the rest has a request to join
 
     async def run():
         async with running_brain() as mac:

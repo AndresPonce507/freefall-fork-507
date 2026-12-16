@@ -74,13 +74,14 @@ def configured_secrets() -> list[str]:
 
 def redact(text: str, extra: tuple[str, ...] | list[str] = ()) -> str:
     """`text` with configured key values, `extra` values and token shapes scrubbed."""
-    if not text:
-        return text
+    return mask(text, [*configured_secrets(), *(v for v in extra if v and len(v) >= _MIN_SECRET_LEN)]) if text else text
+
+
+def mask(text: str, secrets: list[str]) -> str:
+    """`text` with these key values and the token shapes scrubbed (many texts, one scan of the environment)."""
     # Longest first across BOTH sources: replacing a short prefix value first
     # would leave the tail of a longer secret it prefixes visible.
-    values = sorted({*configured_secrets(), *(v for v in extra if v and len(v) >= _MIN_SECRET_LEN)},
-                    key=len, reverse=True)
-    for value in values:
+    for value in sorted(set(secrets), key=len, reverse=True):
         if value in text:
             text = text.replace(value, MARK)
     for pattern, repl in _PATTERNS:

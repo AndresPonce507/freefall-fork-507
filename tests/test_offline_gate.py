@@ -87,19 +87,19 @@ def test_risky_button_names_ask():
 
 def test_harmless_names_are_allowed():
     for name in ("Search", "Reply", "Cancel", "resend", "Payload", "Bookmark", "Compose", "Payments", "Pagos", "Notebook", "Postcard",
-                 "Booking.com", "Checkout.com", "Pay.com", "BookBub", "TransferWise"):
+                 "Booking.com", "Checkout.com", "BookBub", "TransferWise"):
         for key in ("title", "label"):
             assert verdict("press #1", el(1, name=name, key=key)) == "allow", name
     for subject in ("Your Amazon order has shipped", "Please confirm your email address", "Re: ok, send me the deck"):
         for role in ("AXRow", "AXCell", "AXStaticText"):  # opening a mail: a long text is content, not a control
             assert verdict("press #1", el(1, role=role, name=subject)) == "allow", subject
         assert verdict("press #1", el(1, role="AXLink", name="Refund policy")) == "confirm"  # a link may act
-    for name in ("Order restored after protests in Paris", "Supreme Court hears arguments over executive order on tariffs", "Find and Replace...",
-                 "Ukraine and Russia agree to a new ceasefire", "First phone call after the summit", "Order of the Phoenix trailer", "Order by date",
-                 "on-call", "Your order has shipped", "Home sales post biggest jump since 2020", "Fin de una era: se retira Lionel Messi",
-                 "Now That's What I Call Music 90s Mix", "Stocks end session higher", "How to end a therapy session"):  # an order or a call as a thing
+    for name in ("Supreme Court hears arguments over executive order on tariffs", "Ukraine and Russia agree to a new ceasefire", "First phone call after the summit",
+                 "Home sales post biggest jump since 2020", "Now That's What I Call Music 90s Mix"):  # a link of six words or more
         assert verdict("press #1", el(1, role="AXLink", name=name)) == "allow", name
-        assert verdict(f'click 5 5 "{name}"', nolist=True) == "allow", name
+        assert verdict("press #1", el(1, role="AXButton", name=name)) == "confirm", name  # a button, a menu item or a bare point: every one is a step
+    for name in ("Find and Replace...", "Order by date", "on-call", "Posts", "Order of the Phoenix"):  # the whole name is an everyday one
+        assert verdict("press #1", el(1, role="AXButton", name=name)) == verdict(f'click 5 5 "{name}"', nolist=True) == "allow", name
 
 
 def test_a_read_word_is_judged_like_a_button_however_long_it_is():
@@ -426,7 +426,7 @@ def test_focus_then_typed_newline_in_chat_asks():
 
 
 def test_unlisted_click_is_judged_by_its_name():
-    for name in ("Industries", "Sent", "Información", "Don't stop", "Continue watching", "Book review", "Yes Man trailer", "Install Python video",
+    for name in ("Industries", "Sent", "Información", "Don't stop", "Continue watching", "Yes Man trailer", "Install Python video",
                  "Jarvis MacBook Unread response", "MacBook Pro", "PayPal", "SendGrid", "DocuSign", "Booking.com", "BookBub"):
         assert verdict(f'click 5 5 "{name}"', nolist=True) == "allow", name  # a title, though it holds a soft risky word
     unnamed = el(1, role="AXLink", name=None, x=20, y=20, w=10, h=10)
@@ -435,7 +435,7 @@ def test_unlisted_click_is_judged_by_its_name():
     assert verdict('double 5 5 "Send"', nolist=True) == "confirm"
     for name in ("Buy now", "Transfer", "SEND", "Envíar", "Send…", "5end", "Delete and pay", "Log out", "Sign out", "Empty Trash", "\u0405end",
                  "SendMessage", "BookNow", "PayNow", "deleteItem", "PlaceOrder", "MacBook Air - Buy", "Pay with PayPal",
-                 "Book now - 320 reviews", "Rent now · 3 videos", "Invest now (12 articles)", "Reservar ahora 40 reseñas"):
+                 "Book now - 320 reviews", "Book review", "Rent now · 3 videos", "Invest now (12 articles)", "Reservar ahora 40 reseñas"):
         assert full(f'click 5 5 "{name}"', nolist=True).action == "confirm", name
 
 
@@ -532,6 +532,8 @@ def test_return_in_a_site_search_box_runs():
     box = lambda role, name, key="title", **kw: {**el(1, role, name, key=key), "focused": True, **kw}
     for role in ("AXTextField", "AXComboBox", "AXTextArea", "AXSearchField"):
         for name, key in (("Search", "title"), ("Buscar", "label"), ("Busca", "title"), ("Search Google or type a URL", "placeholder"), ("q", "id"), ("Query", "title"), ("What do you want to play?", "placeholder"), ("\u00bfQu\u00e9 quieres reproducir?", "label"), ("Search or start a new chat", "title")):
+            if role == "AXTextArea" and name not in ("Search", "Buscar", "Search Google or type a URL", "q"):
+                continue  # a text area runs only for a plain search name
             assert verdict("press return", box(role, name, key), app="Google Chrome", title="Google") == "allow", (role, name)
     assert verdict("press return", box("AXTextArea", None), title="Search - Google") == "confirm"  # the page's title does not name the box
 
@@ -550,3 +552,51 @@ def test_return_anywhere_it_could_send_still_waits():
         on = {**el(1, role, name, key=key), "focused": True, **({"title": "Message"} if name == "q" else {})}  # a box that also sends, a chat, a terminal, a money page
         for app, title in (("Google Chrome", ""), ("Terminal", ""), ("Google Chrome", "Checkout - Shoes")):
             assert verdict("press return", on, app=app, title=title) == "confirm", (name, app, title)
+
+
+def waits(line, *els, **kw):
+    v = full(line, *els, **kw)
+    return v.action == "confirm" and not v.auto
+
+
+def test_ordering_and_logging_out_always_wait():
+    names = ("Pre-order", "Quick order", "Re-order", "Pre-order for $19.99", "Express order", "One-click order", "Easy order", "Fast order", "New order",
+             "My order", "Order 3 items", "Video call", "Voice call", "FaceTime Video call", "Sign me out", "Log this device out", "Sign out of this account",
+             "Rush Order", "Start Call", "Join Call", "Pide", "Ordenar", "Please Cerrar la sesi\u00f3n", "Quiero cerrar la sesi\u00f3n", "Haz clic para Cerrar la sesi\u00f3n",
+             "Cerrar la sesi\u00f3n en Gmail", "Reply & Order", "Pedir", "Pedido r\u00e1pido", "Ahora pedir", "Pedir ahora mismo", "Llamar", "Cerrar la sesi\u00f3n en este dispositivo",
+             "Cierra la sesi\u00f3n en los otros dispositivos", "Cierra tu sesi\u00f3n", "Cerrar la sesi\u00f3n", "Salir de la cuenta", "Cierra mi cuenta",
+             "Cancelar mi cuenta", "Cancel your account", "Eliminar la cuenta", "Pagar la cuenta", "Transferir a otra cuenta",
+             "Pay.com", "Order.com", "S\u0435nd this message to everyone in the group", "Pl\u2800ace order", "Boost your post for $20")  # a site's name, another alphabet's letter
+    for name in names:
+        for role in ("AXButton", "AXLink"):
+            assert waits("press #1", el(1, role, name)), (role, name)
+        assert waits(f'click 5 5 "{name}"', nolist=True), name
+
+
+def test_return_on_an_order_or_approval_page_waits():
+    box = {**el(1, "AXTextField", "Delivery instructions"), "focused": True}
+    for title in ("Confirm your order - Uber Eats", "Place your order", "Approve transaction", "Sign and agree to the contract", "Confirma tu pedido", "Review your booking"):
+        assert waits("press return", box, title=title), title
+        assert waits("press #2", el(2, name="Send"), title=title), title
+        assert waits("press #2", el(2, name="Delete"), title=title), title
+    for title in ("Your order has shipped - Gmail", "Confirm your email address", "Inbox"):
+        assert full("press return", box, title=title).auto, title  # any other page: the countdown
+    area = lambda name, app: {**el(1, "AXTextArea", name), "focused": True}
+    for name in ("Find people or start a conversation", "Buscar o escribir", "Search or start a new chat"):
+        assert verdict("press return", area(name, ""), app="Google Chrome") == "confirm", name
+    assert verdict("press return", area("Search", ""), app="Slack") == "confirm" and verdict("press return", area("Search", ""), app="Google Chrome") == "allow"
+
+
+def test_a_long_send_or_delete_name_waits():
+    for name in ("Delete this conversation now", "Send the email now", "Enviar el correo ahora mismo", "Delete this draft and all its photos"):
+        assert waits("press #1", el(1, name=name)), name
+    for name in ("Send", "Delete this draft", "Borrar el correo"):
+        assert full("press #1", el(1, name=name)).auto, name
+
+
+def test_everyday_names_still_do_not_ask():
+    for name in ("Order by date", "Find and Replace", "Call of Duty", "Order of the Phoenix", "Post Malone", "Posts", "Calls", "Orders", "on-call"):
+        assert verdict("press #1", el(1, "AXButton", name)) == verdict(f'click 5 5 "{name}"', nolist=True) == "allow", name
+    for name in ("Nvidia Plunges 50% From High as Huang Scrutiny Lingers Over Megaspeed", "First phone call after the summit"):
+        assert verdict("press #1", el(1, "AXLink", name)) == "allow", name
+    assert verdict("press #1", el(1, "AXRow", "Your order has shipped")) == "allow"  # a mail row is content

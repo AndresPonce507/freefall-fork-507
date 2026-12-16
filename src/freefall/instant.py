@@ -53,6 +53,8 @@ _MARKS = {"comma": ",", "period": ".", "question mark": "?", "exclamation mark":
 _SPOKEN_MARK = re.compile(rf"\s*\b({'|'.join(_MARKS)})\b", re.I)
 _LINE_BREAK = re.compile(r"\bnew\s*(?:line|paragraph)\b", re.I)
 _NOISE = re.compile(r"\b(?:um+|uh+|er+|erm|hmm+|eh|type|press|click|enter|return)\b|\beste\s*$", re.I)  # words that are not text; "este" only as the last one
+_HESITATION = re.compile(r"^(?:(?:um+|uh+|er+|erm|hmm+|eh)[,\s]+)+", re.I)  # "um" right after the verb: not his words
+_NOT_TEXT = re.compile(r"(?:me|us|him|her|them|it|something|anything|up|down|out|back|code|tests?|docs?|documentation|you|your|his|their|our|here|there|soon|again)\b", re.I)  # "write me a poem": a task, not text
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
 _GO = re.compile(r"^(?:go|navigate)\s+to\s+(.+)$", re.I)
 # A web address he names: labels and a known ending; "dot" between words is ".". A browser by its spoken name.
@@ -60,6 +62,8 @@ ENDINGS = "com|org|net|io|ai|co|dev|app|gov|edu|tv|me|info|pa|es|uk|mx|de|fr|br|
 BROWSERS = {"chrome": "Google Chrome", "google chrome": "Google Chrome", "safari": "Safari", "firefox": "Firefox", "arc": "Arc",
             "edge": "Microsoft Edge", "brave": "Brave Browser", "opera": "Opera"}
 _DOT = re.compile(rf"\s+dot\s+(?=(?:{ENDINGS})\b)", re.I)
+_SPOKEN_HOST = re.compile(  # "open chat gpt dot com": the words before "dot" are one name
+    rf"^((?:(?:go|navigate)\s+to\s+|open\s+|take\s+me\s+to\s+|visit\s+)?)(?!(?:the|a|an|my|this|go|navigate|open|take|visit)\b)([a-z0-9]+\s+[a-z0-9]+)(?=\s+dot\s+(?:{ENDINGS})\b)", re.I)
 _VISIT = re.compile(
     rf"^(?:(?:go|navigate)\s+to\s+|open\s+|take\s+me\s+to\s+|visit\s+)?(?:https?://)?((?:[a-z0-9-]+\.)+(?:{ENDINGS})(?:/[\w.~+-]*)*)"
     rf"(?:\s+(?:on|in|with|using)\s+(?:the\s+)?({'|'.join(BROWSERS)})(?:\s+browser)?)?$", re.I)
@@ -76,16 +80,16 @@ SITES = {
     "amazon": "https://www.amazon.com", "wikipedia": "https://www.wikipedia.org", "reddit": "https://www.reddit.com",
 }
 # Words that mean nothing before or after a request: the one list instant, reflex and early share.
-FILLERS = ("ok", "okay", "so", "um", "uh", "hey", "now", "please", "freefall", "good", "great", "perfect", "nice", "can you", "could you", "would you", "oye", "pues", "por favor")
+FILLERS = ("ok", "okay", "so", "um", "uh", "hey", "now", "please", "freefall", "good", "great", "perfect", "nice", "can you", "could you", "would you", "i need you to", "i want you to", "oye", "pues", "puedes", "por favor")
 FILLER = "|".join(FILLERS)
 _LEADING = re.compile(rf"^(?:(?:{FILLER})[,\s]+)+", re.I)
 _SCROLL = re.compile(
-    r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:(?:little|tiny)\s+)?bit|a\s+little|a\s+lot|more))?$",
+    r"^scroll\s*(?:(up|down)\s*)?(?:(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|(a\s+(?:(?:little|tiny)\s+)?bit|a\s+little|a\s+lot|more))?(?:\s+(?:higher|lower|further))?$",
     re.I,
 )
-_SCROLL_ES = re.compile(r"^(baja|bajar|sube|subir)(?:\s+(?:la\s+pagina|(un\s+poquito|un\s+poco|poquito|poco)|(mucho|bastante)))?$")
+_SCROLL_ES = re.compile(r"^(baja|bajar|sube|subir)(?:\s+(?:la\s+pagina|(un\s+poquito|un\s+poco|poquito|poco)|(mucho|bastante)))?(?:\s+mas)?$")
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+|la\s+)?(?:(next|previous|prev|siguiente|anterior)\s+(?:tab|pestana)|(?:tab|pestana)\s+(siguiente|anterior))$", re.I)
-_ZOOM = re.compile(r"^(?:zoom\s+(in|out)|(acerca(?:te)?)|aleja(?:te)?)$", re.I)
+_ZOOM = re.compile(r"^(?:zoom\s+(in|out)(?:\s+a\s+(?:little\s+)?bit|\s+a\s+little)?|(acerca(?:te|lo)?)|aleja(?:te|lo)?)$", re.I)
 _CLICK = re.compile(
     r"^(?:(double[\s-]?click|right[\s-]?click|click)(?:\s+(?:here|there|it|that))?"
     r"|(?:haz\s+)?(doble\s+)?cli(?:c|ck)(\s+derecho)?(?:\s+(?:aqui|ahi|alli|en\s+(?:eso|esto|aqui|ahi)))?)$", re.I)
@@ -100,7 +104,7 @@ _REPEAT = re.compile(
 )
 _KEEP = re.compile(
     r"^(?:keep\s+(?:on\s+)?(?:scrolling(?:\s+(up|down))?|going|doing\s+it)|sigue\s+(bajando|subiendo))"
-    r"(?:\s+the\s+same(?:\s+amount)?)?(?:\s+until\s+i\s+(?:stop|say\s+stop))?$",
+    r"(?:\s+(?P<slow>slowly|despacio))?(?:\s+the\s+same(?:\s+amount)?)?(?:\s+until\s+i\s+(?:stop|say\s+stop))?$",
     re.I,
 )
 _SIGN = {"down": 1, "bajando": 1, "up": -1, "subiendo": -1}
@@ -147,7 +151,7 @@ def _visit(s: str) -> Intent | None:
     """"go to bloomberg dot com on chrome": the address, after the browser when one is named."""
     if (m := _GO.match(s)) and m[1].strip().lower() in SITES:
         return Intent("open", text=SITES[m[1].strip().lower()])
-    if not (site := _VISIT.match(_DOT.sub(".", s))):
+    if not (site := _VISIT.match(_DOT.sub(".", _SPOKEN_HOST.sub(lambda m: m[1] + m[2].replace(" ", ""), s)))):
         return None
     host, _, path = site[1].partition("/")
     url = f"https://{host.lower()}" + (f"/{path}" if path else "")
@@ -169,15 +173,15 @@ class _Said:
     listed: frozenset = frozenset()  # words of the controls listed on screen: a page's own Play button wins over the media key
 
 
-def _typed(rest: str) -> Intent | None:
+def _typed(rest: str, write: bool = False) -> Intent | None:
     q = _quoted(rest)
     if q is not None:
         body = q
     else:
         # Unquoted: literal text only when it does not read like a task
         # ("type a reply to Anna" goes to the model; quote it to type it).
-        body = rest
-        if _ARTICLE.match(body) or _TASKY.search(body) or _LINE_BREAK.search(body) or _NOISE.search(body):
+        body = _HESITATION.sub("", rest)
+        if _ARTICLE.match(body) or (write and _NOT_TEXT.match(body)) or _TASKY.search(body) or _LINE_BREAK.search(body) or _NOISE.search(body):
             return None
         body = _SPOKEN_MARK.sub(lambda m: _MARKS[m[1].lower()], body)
     if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
@@ -201,27 +205,32 @@ def _visit_said(a: _Said) -> Intent | None:
     return _visit(a.s)
 
 
-def _open(a: _Said) -> Intent | None:
-    if a.verb != "open" or not a.rest:
-        return None
-    name = re.sub(r"^(the|my)\s+", "", a.rest, flags=re.I).strip()
+def _app_name(rest: str) -> str | None:
+    """The name after "open", cleaned; None when it reads like a sentence, not a name."""
+    name = re.sub(r"^(the|my)\s+", "", _HESITATION.sub("", rest), flags=re.I).strip()
     name = re.sub(r"\s+(?:desktop\s+)?(app|application)$", "", name, flags=re.I).strip()
     name = re.sub(r"\s+folder$", "", name, flags=re.I).strip()
     name = apps.FOLDERS_ES.get(fold(name).lower(), name)
+    sentence = (
+        not name or len(name) > MAX_OPEN_CHARS or len(name.split()) > 4 or not _OPEN_NAME.match(name) or _ARTICLE.match(name)
+        or _TASKY.search(name) or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
+    )
+    return None if sentence else name
+
+
+def _open(a: _Said) -> Intent | None:
+    """"open Messages", and "go to Messages" for an app alone; an app said slightly off ("whats app") is opened by its own name."""
+    go = a.verb == "go" and a.rest[:3].lower() == "to "
+    name = _app_name(a.rest[3:] if go else a.rest) if go or a.verb in ("open", "opens") else None
+    if name is None:
+        return None
+    if go:  # a listed control by that name is the page's own: the buttons are tried next
+        found = None if quick.words_of(name) & a.listed else apps.resolve(name, loose=True)
+        return Intent("open", text=found) if found else None
     if name.lower() in SITES:
         return Intent("open", text=SITES[name.lower()])
-    if (
-        not name
-        or len(name) > MAX_OPEN_CHARS
-        or len(name.split()) > 4
-        or not _OPEN_NAME.match(name)
-        or _ARTICLE.match(name)
-        or _TASKY.search(name)
-        or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
-        or not apps.opens(name)
-    ):
-        return None
-    return Intent("open", text=name)
+    target = name if apps.opens(name) else apps.resolve(name, loose=True)
+    return Intent("open", text=target) if target else None
 
 
 def _scroll_es(a: _Said) -> Intent | None:
@@ -234,9 +243,9 @@ def _scroll_es(a: _Said) -> Intent | None:
 
 def _scroll(a: _Said) -> Intent | None:
     m = _SCROLL.match(a.low)
-    if not m:
+    if not m or not (m[1] or m[3]):  # "scroll a little" goes down; "scroll 5" has no way to go
         return None
-    sign = 1 if m.group(1) == "down" else -1
+    sign = -1 if m.group(1) == "up" else 1
     notches = DEFAULT_NOTCHES
     if m.group(2):
         notches = int(m.group(2))
@@ -267,7 +276,7 @@ def _press(a: _Said) -> Intent | None:
     if a.verb not in ("press", "hit") or not a.rest:
         return None
     chord = re.sub(r"^(the\s+)", "", a.rest, flags=re.I)
-    chord = re.sub(r"\s+(key|keys)$", "", chord, flags=re.I).strip()
+    chord = re.sub(r"\s+(key|keys|arrow)$", "", chord, flags=re.I).strip()
     words = chord.replace("+", " ").split()
     if not words or len(words) > 5:
         return None
@@ -296,9 +305,9 @@ _AND = re.compile(r"\s+(?:and|y)\s+", re.I)
 def _one(s: str, last_scroll, now, app, menu, listed=frozenset()) -> Intent | None:
     s = quick.english(s)
     verb, _, rest = s.partition(" ")
-    verb, rest = verb.lower(), rest.strip()
-    if verb == "type" and rest:
-        return _typed(rest)
+    verb, rest = verb.lower().rstrip(",."), rest.strip()
+    if verb in ("type", "write") and rest:
+        return _typed(rest, verb == "write")
     s = s.strip("\u00bf\u00a1 ").rstrip(" ?,.!")
     a = _Said(s, fold(s).lower(), verb, rest.rstrip(" ?,.!"), last_scroll, now, app, menu, listed)
     return next((i for f in _ONE if (i := f(a))), None)
@@ -313,8 +322,16 @@ def _both(s: str, last_scroll, now, app, menu, listed=frozenset()) -> Intent | N
     if first is None or first.kind in ("type", "repeat"):
         return None
     after = first.text if first.kind == "open" and "://" not in first.text else app  # the second is judged where the first lands
-    second = _one(s[split.end() :], last_scroll, now, after, menu if after == app else (), listed if after == app else frozenset())
-    return Intent("seq", parts=(first, second)) if second is not None and second.kind not in ("type", "repeat") else None
+    tail, where = s[split.end() :], (after, menu if after == app else (), listed if after == app else frozenset())
+    second = _one(tail, last_scroll, now, *where) or (_one("open " + tail, last_scroll, now, *where) if first.kind == "open" else None)  # "open Safari and Notes"
+    if second is None or second.kind in ("type", "repeat") or first.kind == "open" and _acts(second):
+        return None  # after an open the list is the old app's: Return, Space or a send shortcut would be judged on it
+    return Intent("seq", parts=(first, second))
+
+
+def _acts(i: Intent) -> bool:
+    keys = set(i.keys)
+    return i.kind == "press" and bool(keys & {"return", "space"} or keys >= {"cmd", "shift", "d"} or keys in ({"control", "m"}, {"control", "j"}))
 
 
 def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: float | None = None,
@@ -343,9 +360,10 @@ def _again(low: str, last_scroll, now) -> Intent | None:
     last = last_scroll[1:] if last_scroll and now is not None and 0 <= now - last_scroll[0] <= REPEAT_WINDOW_S and any(last_scroll[1:]) else None
     if m := _KEEP.match(low):
         sign = _SIGN.get((m[1] or m[2] or "").lower())
+        slow = 0.5 if m["slow"] else 1.0  # slowly: half the step
         if sign:
-            return Intent("repeat", dy=sign * (abs(last[1]) if last and last[1] else NOTCH_PX))
-        return Intent("repeat", dx=last[0], dy=last[1]) if last else None
+            return Intent("repeat", dy=sign * (abs(last[1]) if last and last[1] else NOTCH_PX), scale=slow)
+        return Intent("repeat", dx=last[0], dy=last[1], scale=slow) if last else None
     m = _REPEAT.match(low)
     if not (m and last):
         return None

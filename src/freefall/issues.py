@@ -1,8 +1,8 @@
 """The list of everything that failed: one JSON line per failure in ~/.freefall/issues.jsonl.
 
 Local only; nothing here is ever sent anywhere. The engine watches the events Telemetry writes
-and the app appends its own lines in the same format. Text he typed is never copied in, and
-writing a line must never slow down, change or break a request: any error only loses the line.
+and the app appends its own lines in the same format. Every row is cleaned where it is written and where it is read (issues_clean.py): text he typed,
+secrets and his dictated words are never kept. Writing a line must never slow down, change or break a request: any error only loses the line.
 
 A line: at, build, from, kind, app, asked, why, run, elements, t, and screen: the path of the JPEG of his
 screen when it happened, in the folder next to this file (issues/, newest 40 kept), or "" when none was kept
@@ -23,7 +23,7 @@ import subprocess
 import threading
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from functools import cache
@@ -31,6 +31,16 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .issues_clean import (
+    DICTATED,
+    GAVE,
+    NUMBERS,
+    QUOTED,
+    clean_row,
+    request_kind,
+    scrub,
+    typed_in,
+)
 from .overheard import said_not_for_me
 from .redact import redact
 from .truth import HIS_STOPS, TOOK_OVER, Truth
@@ -42,7 +52,7 @@ SHOT_S = 10  # a screen picture is kept only if the frame is this fresh and nobo
 KEEP, MAX_SHOT, WEEK_NS = 40, 2 * 1024 * 1024, 7 * 86400 * 10**9  # pictures kept; a bigger frame is not kept; a picture's age limit
 VAULT = re.compile(r"1password|^passwords$|keychain|bitwarden|lastpass|dashlane", re.IGNORECASE)  # a password manager on screen: no picture
 PICTURE = re.compile(r"\d+\.jpg")
-ASKED, WHY = 200, 300
+ASKED, WHY, PRE = 200, 300, 20000  # PRE: how much of a long text is read at all
 SLOW_S = 8
 IGNORED_S = 30  # the same words again this soon after they were ignored (overheard.py) are a problem of their own kind
 NOT_FAILURES = (*HIS_STOPS, "command failed or denied")  # his stops; a refusal is recorded where it happens
@@ -50,14 +60,9 @@ SOFT = ("slow", "nothing_listed", "he_said_so", "asked_back")  # a note about th
 FAILED = re.compile(r"(?P<cmd>.*) failed \((?P<err>.*)\); the rest of that turn did not run\.", re.DOTALL)
 STALE = "The screen changed before that click; it did not run."
 SAID = re.compile(r"(that|it)\s+(didn['’]?t|did\s*not|doesn['’]?t)\s+work|that['’]?s\s+(wrong|not\s+right)|no\s+funcion[oó]|no\s+sirvi[oó]", re.IGNORECASE)
-TYPED = re.compile(r"\b(?:type|write)\b([^\n]*)", re.IGNORECASE)  # the rest of a line from `type`: type "text", type #3 "text", type in "To" "text"
-STRING = re.compile(r"""(["'])((?:(?!\1)[^\\\n]|\\.?)*)(?:\1|$)""", re.MULTILINE)  # an unclosed string runs to the line's end, so the scan never starts again
-BARE = re.compile(r"[\s:]*(?:#\d+)?[\s:]*(.*)")  # type text, type #3 text
-_SMART = str.maketrans("“”„‘’", "\"\"\"''")
-NUMBERS = re.compile(r"\d(?:[ .-]?\d){6,}|(?:\b(?:zero|one|two|three|four|five|six|seven|eight|nine|cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)\b[ ,.-]*){4,}", re.IGNORECASE)  # a number, or digits said as words
-SECRET = re.compile(r"\b(?:password|passcode|passphrase|pin|key|token|secret|cvv|cvc|ssn|card|contraseña|clave|tarjeta)\W+(?:\w+\W+){0,2}?(?:is|es)\b", re.IGNORECASE)  # he is giving one
-QUOTED = re.compile(r"\"[^\"]*\"|“[^”]*(?:”|$)|(?<!\w)'[^']*'(?!\w)")
 _last: dict[tuple[str, str], float] = {}
+_tidied: set[str] = set()
+_tidy_thread: threading.Thread | None = None  # the lists whose old rows this process has already cleaned
 _typed_at = -1e9  # when any session last typed, or was asked to (monotonic): the Mac has one screen, whichever session fails
 _secret = False  # a secret was given or typed since the brain started: it can stay on his screen for good, so no picture is kept from then on
 _pool = ThreadPoolExecutor(1, thread_name_prefix="issue-screen")  # one writer, so the event loop never waits on a disk
@@ -81,27 +86,7 @@ def crash(exc: BaseException) -> dict[str, str]:
     """A task that ended on an exception: its type and the line it came from, then its message."""
     where = traceback.extract_tb(exc.__traceback__)[-1:]
     at = f" at {Path(where[0].filename).name}:{where[0].lineno}" if where else ""
-    return {"error": type(exc).__name__ + at, "message": str(exc)[:WHY] or ("ran past its time limit" if isinstance(exc, TimeoutError) else "")}
-
-
-def typed_in(text: str) -> set[str]:
-    """What a `type` step types: each quoted string (any case, any quotes), else the bare rest of the line; also with \\" unescaped."""
-    found = set()
-    for line in TYPED.finditer(text.translate(_SMART)):  # the same length, so spans in it are spans in `text`
-        a, rest = line.start(1), line.group(1)
-        found.update(text[a + m.start(2) : a + m.end(2)] for m in STRING.finditer(rest))
-        if not STRING.search(rest) and (bare := BARE.fullmatch(rest)):
-            found.add(text[a + bare.start(1) : a + bare.end(1)])
-    return found | {t.replace('\\"', '"') for t in found}
-
-
-def scrub(text: str, *typed: str) -> str:
-    """Text with what he typed taken out: the quoted text of a `type` step, any typed text seen (4+ characters), numbers in quotes."""
-    text = TYPED.sub(lambda m: STRING.sub('"…"', m.group().translate(_SMART)), text)
-    for t in typed:
-        if len(t) >= 4 and t.lower() in text.lower():  # a long paste is not compiled into a pattern unless it is here
-            text = re.sub(re.escape(t), "…", text, flags=re.IGNORECASE)
-    return QUOTED.sub(lambda m: NUMBERS.sub("…", m.group()), text)  # a name on the screen can be a number too
+    return {"error": type(exc).__name__ + at, "message": str(exc)[:PRE] or ("ran past its time limit" if isinstance(exc, TimeoutError) else "")}
 
 
 def fingerprint(kind: str, app: str, why: str) -> str:
@@ -125,28 +110,77 @@ def _open(path: Path, flags: int) -> int:
     return fd
 
 
+@contextlib.contextmanager
+def _alone(folder: Path, how: int = 0) -> Iterator[None]:
+    """One at a time moves or rewrites the list, across processes; how=LOCK_NB: OSError when somebody else is at it."""
+    lock = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | how)
+        yield
+    finally:
+        os.close(lock)
+
+
 def _trim(path: Path) -> None:
     """Past MAX_BYTES the list becomes issues.old.jsonl. One writer does it; one that finds it busy just appends."""
-    with contextlib.suppress(OSError):
-        lock = os.open(path.parent, os.O_RDONLY)
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if path.stat().st_size > MAX_BYTES:
-                os.replace(path, path.with_suffix(".old.jsonl"))
-        finally:
-            os.close(lock)
+    with contextlib.suppress(OSError), _alone(path.parent, fcntl.LOCK_NB):
+        if path.stat().st_size > MAX_BYTES:
+            os.replace(path, path.with_suffix(".old.jsonl"))
+
+
+def _tidy(path: Path) -> None:
+    """Once in this process, off the request's way: every old row of the list (and of issues.old.jsonl) is cleaned with the same function,
+    in a new file renamed over it. A bad file skips it; the rows are cleaned again whenever they are read."""
+    global _tidy_thread
+    if str(path) not in _tidied:
+        _tidied.add(str(path))
+        _tidy_thread = threading.Thread(target=_rewrite_all, args=(path,), daemon=True)
+        _tidy_thread.start()
+
+
+def _rewrite_all(path: Path) -> None:
+    with contextlib.suppress(OSError), _alone(path.parent):  # never while a trim moves one to the other: every row would be there twice
+        for part in (path.with_suffix(".old.jsonl"), path):
+            _rewrite(part)
+
+
+def _rewrite(part: Path) -> None:
+    with contextlib.suppress(OSError), os.fdopen(_open(part, os.O_RDONLY), "rb") as fh:
+        raw = fh.read()
+        out = b"".join(json.dumps(clean_row(row)).encode() + b"\n" for row in _rows(raw))
+        if out == raw:
+            return
+        tmp = part.with_name(f"{part.name}.{os.getpid()}.tmp")
+        _rm(tmp)
+        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as new:
+            new.write(out + b"".join(json.dumps(clean_row(r)).encode() + b"\n" for r in _rows(fh.read())))  # what was appended while this ran
+            new.flush()
+            os.fsync(new.fileno())
+        os.replace(tmp, part)
+
+
+def _rows(raw: bytes) -> list[dict[str, Any]]:
+    """The lines of a file that are rows; a torn or foreign line is not."""
+    found: list[dict[str, Any]] = []
+    for line in raw.splitlines():
+        with contextlib.suppress(ValueError, RecursionError):
+            if isinstance(row := json.loads(line), dict):
+                found.append(row)
+    return found
 
 
 def write(path: str | Path, entry: dict[str, Any]) -> None:
-    """Append one line in one write. A torn last line is closed first; a big file becomes issues.old.jsonl."""
+    """Append one line in one write, cleaned (issues_clean.py): no channel can forget it. A torn last line is closed first; a big file becomes issues.old.jsonl."""
     path = Path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     _trim(path)
+    _tidy(path)
     fd = _open(path, os.O_CREAT | os.O_RDWR | os.O_APPEND)
     try:
         size = os.fstat(fd).st_size
         torn = size > 0 and os.pread(fd, 1, size - 1) != b"\n"
-        os.write(fd, (b"\n" if torn else b"") + json.dumps(entry).encode() + b"\n")
+        os.write(fd, (b"\n" if torn else b"") + json.dumps(clean_row(entry)).encode() + b"\n")
     finally:
         os.close(fd)
 
@@ -201,7 +235,8 @@ def record(path: str | Path, kind: str, why: str, *, app: str = "", asked: str =
            t: float | None = None, jpeg: bytes | None = None, before: bytes | None = None, sent: list[Any] | None = None,
            took: float | None = None) -> None:
     """Add one problem to the list; a repeat inside REPEAT_S is dropped. Its caller (Watcher.observe) swallows every error."""
-    why, asked, app = redact(why)[:WHY], redact(asked)[:ASKED], redact(app)[:ASKED]  # a key is taken out before the cut, so half of one cannot stay
+    row = clean_row({"kind": kind, "why": why[:PRE], "asked": asked[:PRE], "app": app[:PRE]})  # cleaned before the cut, so half of a secret cannot stay
+    why, asked, app = row["why"], row["asked"], row["app"]
     key, now = (str(path), fingerprint(kind, app, why)), time.monotonic()
     if now - _last.get(key, -REPEAT_S) < REPEAT_S:
         return
@@ -223,7 +258,7 @@ def load(path: str | Path) -> list[dict[str, Any]]:
                 with contextlib.suppress(ValueError, RecursionError):
                     row = json.loads(raw)
                     if isinstance(row, dict) and isinstance(row.get("kind"), str) and isinstance(row.get("at"), str):
-                        rows.append(row)
+                        rows.append(clean_row(row))  # a line the app wrote, or an older version did, is cleaned as it is read
     return rows
 
 
@@ -231,7 +266,7 @@ def open_problems(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Open problems, newest first. A fixed mark closes everything before it; a later line opens it again."""
     found: dict[str, dict[str, Any]] = {}
     for row in rows:
-        r = {k: redact(str(row.get(k) or "")) for k in ("id", "app", "why", "asked", "run")}  # the app's lines too; any type
+        r = {k: str(row.get(k) or "") for k in ("id", "app", "why", "asked", "run")}  # any type
         if row["kind"] == "fixed":
             found.pop(r["id"], None)
             continue
@@ -245,7 +280,7 @@ def open_problems(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def mark_fixed(path: str | Path, pid: str, note: str) -> None:
     """Close a problem and delete its pictures."""
     shots = [screen_of(path, o, k) for p in open_problems(load(path)) if p["id"] == pid for o in p["occurrences"] for k in ("screen", "before")]
-    write(path, {"at": _stamp(), "kind": "fixed", "id": pid, "note": note[:WHY]})
+    write(path, {"at": _stamp(), "kind": "fixed", "id": pid, "note": note})
     for shot in filter(None, shots):
         _rm(Path(shot))
 
@@ -260,6 +295,7 @@ class Watcher:
         self.prev: tuple[str, float] = ("", -1e9)  # the last request, and when it ended
         self.heard = False  # the last request was ignored (overheard.py)
         self.typed: set[str] = set()
+        self.mark = self.prev_mark = ""  # what this request and the last one were, if their words are not kept: he gave a secret, he dictated text
         self.start = self.turn_t = 0.0
         self.new = self.empty = self.hit = self.typing = self.stale = False
         self.truth = Truth(self._truth)  # a request called done that did nothing (truth.py)
@@ -302,7 +338,7 @@ class Watcher:
         self.hit = self.hit or kind not in SOFT
         if kind not in SOFT:
             self.truth.failed()
-        record(self.path, kind, scrub(why, *self.typed), app=self.app, asked=scrub(self.asked if asked is None else asked, *self.typed),
+        record(self.path, kind, scrub(why, *self.typed), app=self.app, asked=self.mark if asked is None and self.mark else scrub(self.asked if asked is None else asked, *self.typed),
                run=self.run, elements=elements, t=rec.get("t"), jpeg=self._jpeg(rec))
 
     def _jpeg(self, rec: dict[str, Any]) -> bytes | None:
@@ -321,7 +357,9 @@ class Watcher:
 
     def _typing(self, *typed: str, secret: bool = False) -> None:
         global _secret
-        _secret = _secret or secret or any(redact(t) != t for t in typed)  # a key typed into an editor stays on the screen
+        gave = secret or any(redact(t) != t for t in typed)
+        _secret = _secret or gave  # a key typed into an editor stays on the screen
+        self.mark = GAVE if gave else self.mark or DICTATED
         self.typing, self.asked = True, ""  # his request held what he wanted typed, maybe written another way
         self.typed.update(typed)
         self._hush()
@@ -334,7 +372,7 @@ class Watcher:
 
     def _start(self, rec: dict[str, Any]) -> None:
         self._settle(rec)
-        self.start, self.new, self.empty, self.hit, self.typing, self.asked = rec["t"], True, False, False, False, ""
+        self.start, self.new, self.empty, self.hit, self.typing, self.asked, self.mark = rec["t"], True, False, False, False, "", ""
         self.typed, self.no_shot = set(), False  # one request's typing is not another's (_typed_at still holds back the next few seconds)
         if rec.get("instant") == "type":
             self._typing()
@@ -343,17 +381,18 @@ class Watcher:
     def _turn(self, rec: dict[str, Any]) -> None:
         ctx, elements = rec.get("context") or "", rec.get("elements")
         self.turn_t, self.stale = rec["t"], False  # the next turn repairs a stale click
-        if SECRET.search(said := ctx.split("\n", 1)[0].partition(": ")[2]):
-            self._typing(secret=True)  # he is giving a secret: nothing of the request is kept, nor a picture from now on
-        elif TYPED.search(said) or NUMBERS.search(said):
-            self._hush()  # asked to type, or a number: no picture, though nothing was typed yet
+        said = ctx.split("\n", 1)[0].partition(": ")[2]
+        if mark := request_kind(said):
+            self._typing(secret=mark == GAVE)  # he gives a secret or dictates text: nothing of the request is kept, nor (for a secret, from now on) a picture
+        elif NUMBERS.search(said):
+            self._hush()  # a number: no picture, though nothing was typed yet
         self.asked = "" if self.typing else NUMBERS.sub("…", redact(said))[:ASKED]
         self.app = (re.findall(r"\nFront app: (.*)", ctx) or [""])[-1].strip()  # the last one: the request and the screen can hold one too
         before, ended = self.prev
         if rec.get("turn") == 1 and self.heard and rec["t"] - ended < IGNORED_S and re.findall(r"\w+", self.asked.lower()) == re.findall(r"\w+", before.lower()):
-            self._note("ignored_him", f"he said it again {rec['t'] - ended:.0f} s after it was ignored", rec, asked=before)
+            self._note("ignored_him", f"he said it again {rec['t'] - ended:.0f} s after it was ignored", rec, asked=self.prev_mark or before)
         if rec.get("turn") == 1 and before and rec["t"] - ended < 120 and SAID.search(self.asked):
-            self._note("he_said_so", before, rec, asked=before)
+            self._note("he_said_so", self.prev_mark or before, rec, asked=self.prev_mark or before)
         elif rec.get("turn") == 1:
             self.truth.said(self.asked, rec["t"])
         if not elements and self.app and not self.empty:  # None: no list arrived; 0: an empty one
@@ -398,7 +437,7 @@ class Watcher:
             self._note("request_failed", f"{rec.get('error')}{': ' + said if said else ''}", rec)
 
     def _done(self, rec: dict[str, Any]) -> None:
-        self.prev = (self.asked, rec["t"])
+        self.prev, self.prev_mark = (self.asked, rec["t"]), self.mark
         status, why = rec.get("status"), str(rec.get("error") or rec.get("summary") or rec.get("status"))
         self.heard = status == "done" and said_not_for_me(rec.get("summary"))
         failed = status in ("error", "timeout", "max_turns", "unverified")
@@ -408,4 +447,4 @@ class Watcher:
             self._note("asked_back", why, rec)
         self._settle(rec)
         lines = [x.verb if self.typing else scrub(x.line, *self.typed) for x in (self.truth.cur.steps if self.truth.cur else ())]
-        self.truth.finish(rec, {"asked": self.asked, "app": self.app, "no_shot": self.no_shot, "took": round(rec["t"] - self.start, 1), "lines": lines})
+        self.truth.finish(rec, {"asked": self.mark or self.asked, "app": self.app, "no_shot": self.no_shot, "took": round(rec["t"] - self.start, 1), "lines": lines})

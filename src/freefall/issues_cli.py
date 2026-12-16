@@ -8,17 +8,13 @@ from collections.abc import Callable
 from typing import Any
 
 from .issues import (
-    NUMBERS,
-    SECRET,
     default_path,
     load,
     mark_fixed,
     open_problems,
     screen_of,
-    scrub,
-    typed_in,
 )
-from .redact import redact
+from .issues_clean import clean, request_kind, scrub, typed_in
 from .telemetry import RunRecordError, iter_run
 
 USAGE = 'usage: freefall issues [--json] | issues show <id> [--json] | issues fixed <id> "<note>" [--json] | issues watch'
@@ -43,12 +39,11 @@ def _step(e: dict[str, Any]) -> str | None:
     }.get(e["type"])
 
 
-def _safe(kind: str, line: str) -> str:
-    """The run record holds everything; the view takes keys out, and from a request the numbers, or all of it if he gave a secret."""
-    text = redact(line)
-    if SECRET.search(text):
-        return "(he was giving a secret)"
-    return NUMBERS.sub("…", text) if kind == "turn" else text
+def _safe(kind: str, line: str, marked: bool) -> str:
+    """The run record holds everything; the view cleans it like the list. A request he dictated or gave a secret in shows only its kind, and its steps their codes."""
+    label = request_kind(line) if kind == "turn" else ""
+    text = clean(line)
+    return f"({label})" if label else ": ".join(text.split(": ")[:2]) if marked else text
 
 
 def _task(run: str, t: float | None) -> list[str]:
@@ -62,10 +57,11 @@ def _task(run: str, t: float | None) -> list[str]:
         pass  # a half-written last line: use what was read
     typed = set().union(*(typed_in(str(e.get("text") or e.get("reason") or e.get("command") or "")) for e in events))
     starts = [i for i, e in enumerate(events) if e["type"] == "task_start" and (t is None or e.get("t", 0) <= t)]
-    out = []
-    for e in events[starts[-1] if starts else 0 :]:
+    task, out = events[starts[-1] if starts else 0 :], []
+    marked = bool(typed) or any(request_kind(str(e.get("context") or "").split("\n", 1)[0]) for e in task if e["type"] == "turn")
+    for e in task:
         if (line := _step(e)) is not None:
-            out.append(f"  {e['type']}: {_safe(e['type'], scrub(str(line).splitlines()[0], *typed))}")
+            out.append(f"  {e['type']}: {_safe(e['type'], scrub(str(line).splitlines()[0], *typed), marked)}")
         if e["type"] == "run_done" and (t is None or e.get("t", 0) >= t):
             break
     return out
@@ -73,7 +69,7 @@ def _task(run: str, t: float | None) -> list[str]:
 
 def _seen(path, o: dict[str, Any]) -> dict[str, Any]:
     """One occurrence, whole: when, why, what he asked, its run record, both pictures, the steps and how long it took."""
-    return {**{k: o.get(k) for k in ("at", "run", "sent", "took")}, **{k: redact(str(o.get(k) or "")) for k in ("why", "asked")}, "screen": screen_of(path, o), "before": screen_of(path, o, "before")}
+    return {**{k: o.get(k) for k in ("at", "run", "sent", "took")}, **{k: str(o.get(k) or "") for k in ("why", "asked")}, "screen": screen_of(path, o), "before": screen_of(path, o, "before")}
 
 
 def _show(rows: list[dict[str, Any]], pid: str, as_json: bool) -> int:

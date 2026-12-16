@@ -10,7 +10,7 @@ from ..act.executor import Executor, ExecResult
 from ..brain.loop import Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
-from ..issues import scrub
+from ..issues_clean import scrub
 from ..safety.gate import SafetyGate
 
 
