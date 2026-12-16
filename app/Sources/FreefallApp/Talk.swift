@@ -65,8 +65,6 @@ final class Talk {
     static let cantHear = "Freefall can't hear you right now. Press \(Freefall.talkShortcut) to try again."
     static let noDictation = "Freefall can't hear you. Turn on Dictation and allow Speech Recognition for Freefall in System Settings."
     static let micFailed = "The microphone stopped. Press the shortcut to try again."
-    /// A twin of `STOP` in src/freefall/server/listen.py (English and Spanish): said alone, it always gets through.
-    static let stopWords: Set<String> = ["stop", "cancel", "wait", "never mind", "nevermind", "no", "para", "cancela", "espera"]
     static let missed = "Freefall missed that. Say it again."
     static let engineLost = "Freefall lost its engine. Press \(Freefall.talkShortcut) and say it again."
 
@@ -236,7 +234,7 @@ final class Talk {
         guard g == generation, open, !words.isEmpty else { return }  // his words, even if Freefall has begun to speak
         armSilence()
         quiet = 0
-        let stops = Self.stopWords.contains(words.lowercased().trimmingCharacters(in: .punctuationCharacters))
+        let stops = UtteranceText.isStop(words)  // the engine's stop words (`UtteranceText.stops`): said alone, they always get through
         if tail, !stops {  // the rest of a broken sentence: none of it runs
             tailHeard = true
             tail = !final

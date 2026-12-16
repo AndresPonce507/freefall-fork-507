@@ -66,7 +66,7 @@ import Testing
     }
 
     @Test func aWholeCommandStillEndsQuickly() {
-        for words in ["scroll down", "next tab", "open Safari", "go back", "play", "scroll down please"] { #expect(endsAt(words, after: 0.7), "\(words)") }
+        for words in ["scroll down", "next tab", "open Safari", "go back", "play", "scroll down please", "reload", "abre Safari", "nueva pestaña", "baja"] { #expect(endsAt(words, after: 0.7), "\(words)") }
         let whole = ["click reply", "turn it on", "zoom in", "log in", "what is this", "close this", "look at this", "thank you", "here we go"]
         for words in whole + ["turn it off por favor"] {  // whole with their last word: not 3 s
             #expect(!endsAt(words, after: 1.0) && endsAt(words, after: 1.1), "\(words)")
@@ -74,6 +74,6 @@ import Testing
     }
 
     @Test func stopWordsEndAtOnce() {
-        for words in ["stop", "No", "para", "cancela", "never mind", "stop please"] { #expect(endsAt(words, after: 0.5), "\(words)") }
+        for words in ["stop", "No", "para", "cancela", "never mind", "stop please", "alto", "ya basta", "Déjalo", "cancela eso", "wait a second", "Don’t send it", "that’s enough"] { #expect(endsAt(words, after: 0.5) && UtteranceText.isStop(words), "\(words)") }
     }
 }

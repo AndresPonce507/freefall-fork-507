@@ -10,12 +10,15 @@ import sys
 
 from .textfold import fold
 
-APP_DIRS = ("/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities")
+APP_DIRS = ("/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities", "/System/Library/CoreServices")
 # The spoken folder names (OpenTarget.folders) and other everyday app names (OpenTarget.aliases), as the Mac app has them.
 FOLDERS = frozenset({"home", "home folder", "desktop", "documents", "downloads", "pictures", "music", "movies", "public", "applications"})
+FOLDERS_ES = {"escritorio": "Desktop", "documentos": "Documents", "descargas": "Downloads", "imagenes": "Pictures", "fotos": "Pictures",
+              "musica": "Music", "peliculas": "Movies"}  # spoken in Spanish; the Mac is told the English name
 ALIASES = {
     "vs code": "Visual Studio Code", "vscode": "Visual Studio Code", "code": "Visual Studio Code", "settings": "System Settings",
     "system preferences": "System Settings", "imessage": "Messages", "texts": "Messages", "itunes": "Music",
+    "mensajes": "Messages", "correo": "Mail", "notas": "Notes", "calendario": "Calendar", "contactos": "Contacts", "mapas": "Maps",
     **{m: f"Microsoft {m}" for m in ("word", "excel", "powerpoint", "outlook", "teams", "onenote")},
 }
 
@@ -49,7 +52,7 @@ def opens(name: str) -> bool:
     names = installed()
     if names is None or "/" in name or name.lower() in FOLDERS:
         return True
-    spoken = [w for w in _words(name) if w not in ("the", "app")] or _words(name)
+    spoken = [w for w in _words(name) if w not in ("the", "app", "desktop")] or _words(name)
     if any(n.lower() == name.lower() for n in names) or ALIASES.get(" ".join(spoken)) in names:
         return True
     return len("".join(spoken)) > 2 and sum(set(spoken) <= set(_words(n)) for n in set(names)) == 1

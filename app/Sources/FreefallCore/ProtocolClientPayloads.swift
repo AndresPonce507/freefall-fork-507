@@ -172,8 +172,10 @@ public struct AXElements: Codable, Equatable, Sendable {
     /// The title of the front window, at most `titleLimit` characters, so the engine knows which page he is on.
     public var title: String?
     public static let titleLimit = 200
+    /// With an empty list: what the walk found, as counts only, so an app that stays empty can be told from one that never loaded.
+    public var nothing_listed: NothingListed?
     public init(table: String, frameSeq: UInt32, frame: [Int], elements: [AXElementInfo]?, truncated: Bool? = nil, unchanged: Bool? = nil,
-                app: String? = nil, bundle: String? = nil, title: String? = nil) {
+                app: String? = nil, bundle: String? = nil, title: String? = nil, nothingListed: NothingListed? = nil) {
         self.table = table
         frame_seq = frameSeq
         self.frame = frame
@@ -184,6 +186,27 @@ public struct AXElements: Codable, Equatable, Sendable {
         self.bundle = bundle
         let t = title?.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.prefix(Self.titleLimit)
         self.title = t.flatMap { $0.isEmpty ? nil : String(String.UnicodeScalarView($0)) }
+        nothing_listed = nothingListed
+    }
+}
+
+/// What a walk of the app's windows found when it listed nothing: counts only, never a title or page text.
+public struct NothingListed: Codable, Equatable, Sendable {
+    public var windows: Int
+    public var roots: Int
+    public var read: Int
+    public var off_display: Int
+    public var covered: Int
+    public var unnamed: Int
+    public var seconds: Double
+    public init(windows: Int, roots: Int, read: Int, offDisplay: Int, covered: Int, unnamed: Int, seconds: Double) {
+        self.windows = windows
+        self.roots = roots
+        self.read = read
+        off_display = offDisplay
+        self.covered = covered
+        self.unnamed = unnamed
+        self.seconds = seconds
     }
 }
 

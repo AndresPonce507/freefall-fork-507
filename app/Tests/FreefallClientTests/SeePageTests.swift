@@ -23,7 +23,9 @@ import Testing
         s.front.passwordApps = ["mail"]  // keeps the screen-words reader out of it
         s.front.readTable = { app, _ in
             count += 1
-            return (reads(count) ? [FrontContextTests.entry(1, "Industries", pid: app.pid)] : [], false)
+            let found = reads(count)
+            return (found ? [FrontContextTests.entry(1, "Industries", pid: app.pid)] : [], false,
+                    found ? nil : NothingListed(windows: 2, roots: 1, read: 14, offDisplay: 3, covered: 1, unnamed: 2, seconds: 0.04))
         }
         s.front.sent(base.frame(1))
         s.setActive(true)
@@ -38,8 +40,9 @@ import Testing
         defer { withExtendedLifetime(s) {} }
         var pauses: [Double] = []
         while !clock.waits.isEmpty { pauses.append(clock.waits[0].after); clock.fire() }
-        #expect(pauses.map { ($0 * 10).rounded() / 10 } == [0.3, 0.6, 1.2])  // grows, stops at the first list
+        #expect(pauses.map { ($0 * 10).rounded() / 10 } == [0.2, 0.4, 0.8])  // grows, stops at the first list
         #expect(count() == 4 && lists(mac).last?.elements?.first?.title == "Industries")
+        #expect(lists(mac).first?.nothing_listed?.read == 14 && lists(mac).last?.nothing_listed == nil)  // an empty list says why, a full one does not
         // An app that never lists anything is not read for ever.
         let (s2, _, never, readsNever) = rig { _ in false }
         defer { withExtendedLifetime(s2) {} }

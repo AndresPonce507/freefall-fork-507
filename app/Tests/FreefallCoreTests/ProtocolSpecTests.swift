@@ -35,6 +35,7 @@ import Testing
         "AXElementInfo": { _ = try JSONDecoder().decode(AXElementInfo.self, from: $0) },
         "AXResult": { _ = try JSONDecoder().decode(AXResult.self, from: $0) },
         "AXElements": { _ = try JSONDecoder().decode(AXElements.self, from: $0) },
+        "NothingListed": { _ = try JSONDecoder().decode(NothingListed.self, from: $0) },
         "SessionCreated": { _ = try JSONDecoder().decode(SessionCreated.self, from: $0) },
         "LabelUpdated": { _ = try JSONDecoder().decode(LabelUpdated.self, from: $0) },
         "CommandsEvent": { _ = try JSONDecoder().decode(CommandsEvent.self, from: $0) },
@@ -93,7 +94,8 @@ import Testing
         let meta = FrameMeta(seq: 1, width: 2, height: 3, display: 1, scale: 2, changedRect: [], region: [0, 0, 1, 1], windows: 1)
         #expect(try keys(meta).isSubset(of: known("FrameMeta")))
         let el = AXElementInfo(role: "AXButton", title: "Go", x: 1, y: 2, w: 3, h: 4, n: 1, enabled: false)
-        #expect(try keys(AXElements(table: "t", frameSeq: 1, frame: [2, 3], elements: [el], truncated: true, title: "Inbox")).isSubset(of: known("AXElements")))
+        #expect(try keys(AXElements(table: "t", frameSeq: 1, frame: [2, 3], elements: [el], truncated: true, title: "Inbox",
+                                nothingListed: NothingListed(windows: 1, roots: 1, read: 1, offDisplay: 0, covered: 0, unnamed: 0, seconds: 0.1))).isSubset(of: known("AXElements")))
         #expect(try keys(el).isSubset(of: known("AXElement")))
         #expect(try keys(CommandResult(cmdID: "c", ok: true, at: 1, error: "x", observed: [:])).isSubset(of: known("CommandResult")))
         #expect(try keys(InputNack(scope: .escape, cmdIDs: [], released: [])).isSubset(of: known("InputNack")))

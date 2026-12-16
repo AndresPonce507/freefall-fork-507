@@ -260,9 +260,26 @@
         "unchanged": {"type": "boolean"},
         "app": {"type": "string"},
         "bundle": {"type": "string"},
-        "title": {"type": "string", "maxLength": 200, "description": "Title of the front window (at most 200 characters), so the engine knows which page he is on."}
+        "title": {"type": "string", "maxLength": 200, "description": "Title of the front window (at most 200 characters), so the engine knows which page he is on."},
+        "nothing_listed": {"$ref": "#/$defs/NothingListed"}
       },
-      "examples": [{"table": "t1", "frame_seq": 17, "frame": [1280, 800], "elements": [{"n": 1, "role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}]}]
+      "examples": [{"table": "t1", "frame_seq": 17, "frame": [1280, 800], "elements": [{"n": 1, "role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}]},
+                   {"table": "t2", "frame_seq": 18, "frame": [1280, 800], "elements": [], "nothing_listed": {"windows": 2, "roots": 1, "read": 14, "off_display": 3, "covered": 1, "unnamed": 2, "seconds": 0.04}}]
+    },
+    "NothingListed": {
+      "x-swift": "NothingListed", "x-direction": "client-to-brain",
+      "description": "Sent with an empty list: what the walk of the app's windows found, as counts only (never a title or page text), so a list that stays empty can be told apart from one that never loaded.",
+      "type": "object", "required": ["windows", "roots", "read", "off_display", "covered", "unnamed", "seconds"], "additionalProperties": false,
+      "properties": {
+        "windows": {"type": "integer", "minimum": 0, "description": "Windows the app reported."},
+        "roots": {"type": "integer", "minimum": 0, "description": "Windows the walk started from."},
+        "read": {"type": "integer", "minimum": 0, "description": "Nodes read."},
+        "off_display": {"type": "integer", "minimum": 0, "description": "Nodes cut because they lie off the display."},
+        "covered": {"type": "integer", "minimum": 0, "description": "Nodes dropped because another window covers them."},
+        "unnamed": {"type": "integer", "minimum": 0, "description": "Controls with no name."},
+        "seconds": {"type": "number", "minimum": 0, "description": "How long the walk took."}
+      },
+      "examples": [{"windows": 2, "roots": 1, "read": 14, "off_display": 3, "covered": 1, "unnamed": 2, "seconds": 0.04}]
     },
 
     "InputSpeech": {

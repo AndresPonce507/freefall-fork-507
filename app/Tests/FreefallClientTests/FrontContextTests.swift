@@ -23,7 +23,7 @@ import Testing
         s.front.systemFront = { mac.front }
         s.front.readMenu = { mac.menus.append($0.name); return [MenuCommand(path: ["File", "New"], keys: "cmd+n", enabled: true)] }
         s.front.readTitle = { _ in nil }
-        s.front.readTable = { app, _ in mac.tables.append(app.name); return ([Self.entry(1, "Reply", pid: app.pid)], false) }
+        s.front.readTable = { app, _ in mac.tables.append(app.name); return ([Self.entry(1, "Reply", pid: app.pid)], false, nil) }
         s.front.emit = { mac.sent.append(($0, $1)) }
         return (s, mac)
     }
@@ -154,7 +154,7 @@ import Testing
         var t = 0.0, waits: [TimeInterval] = []
         s.front.gap = 0.15
         s.front.uptime = { t }
-        s.front.readTable = { app, _ in mac.tables.append(app.name); t += 0.4; return ([Self.entry(1, "Reply", pid: app.pid)], false) }
+        s.front.readTable = { app, _ in mac.tables.append(app.name); t += 0.4; return ([Self.entry(1, "Reply", pid: app.pid)], false, nil) }
         s.front.hop = .init(off: { $0() }, back: { $0() }, after: { delay, _ in waits.append(delay) })
         s.setActive(true)
         s.front.sent(frame(1))

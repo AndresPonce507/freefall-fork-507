@@ -198,6 +198,7 @@ class Brain(DoneChecks, Pointing, Seeking):
         self._misses = 0  # names in a row that were not on the screen
         self._ran = self._waited = self._seen = 0  # steps that ran; the one waited for; lists received before the last
         self._field_cmd: Command | None = None  # the step that put the cursor where a plain `type` goes
+        self._page = settle.Page()  # waits for a page's list before a model call
         self._answers = steps.Answers()  # the answer before this one, for the echo check
         self._steps: list[str] = []  # the steps that ran, as lines that find their element again
         self._repeatable = True  # False once a step ran that cannot be repeated, or one did not run
@@ -466,11 +467,8 @@ class Brain(DoneChecks, Pointing, Seeking):
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
-        # The element table read for this frame (the client sends it just
-        # after the frame); none when the client sends no tables or its newest
-        # one is for another frame size.
-        self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
-        table = self.table
+        # The table read for this frame; none when the client sends none or its newest is for another frame size.
+        self.table = table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
         # feedback clock: this request includes the frames that showed earlier effects
@@ -507,7 +505,7 @@ class Brain(DoneChecks, Pointing, Seeking):
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
         )
         self._log("turn", turn=turn, frame_seq=frame.seq, frame_t=frame.t, request_t=request_t, context=context,
-                  elements=None if table is None else len(table))
+                  elements=None if table is None else len(table), nothing=getattr(table, "nothing", None))
 
         def new_parser() -> LineParser:
             return LineParser(width=frame.width, height=frame.height, space=self.space, elements=table or None)
@@ -871,8 +869,9 @@ class Brain(DoneChecks, Pointing, Seeking):
                     break
                 result.status, result.summary = "done", summary
                 break
-            # Let the screen react before the next observation.
+            # Let the screen react before the next observation, and a page's list fill before Claude is asked.
             await self._settle()
+            await self._page.ready(self.elements, self._ran, self._last_cmd, self.frontmost_app(), self._stopping)
         result.turns = turn
         # Clocks still waiting for a screen change are not worth waiting for.
         for w in self._watchers:

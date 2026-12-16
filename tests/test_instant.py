@@ -417,3 +417,93 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
 
     asyncio.run(run())
     assert built == ["claude-plan", "claude-plan"]
+
+
+# ------------------------------------------------------------- round 10: quick rows
+def said(text, app=None, menu=()):
+    found = instant.match(text, app=app, menu=menu)
+    return found and instant.plan(found, 640, 400)
+
+
+def test_everyday_commands_run_on_the_mac_at_once(monkeypatch):
+    monkeypatch.setattr("freefall.apps.installed", lambda: ["Safari", "Google Chrome", "Finder", "Claude", "Notes", "Mail"])
+    web, new_tab, close_tab = "Google Chrome", ["press cmd+t"], ["press cmd+w"]
+    table = [  # said, front app, lines
+        ("new tab", "Finder", new_tab), ("open a new tab", web, new_tab), ("nueva pestaña", "Terminal", new_tab),
+        ("close this tab", web, close_tab), ("cierra la pestaña", "Safari", close_tab),
+        ("reopen the last closed tab", web, ["press cmd+shift+t"]), ("reabre la pestaña cerrada", "Safari", ["press cmd+shift+t"]),
+        ("go back", "Safari", ["press cmd+["]), ("regresa", "Finder", ["press cmd+["]), ("go forward", web, ["press cmd+]"]),
+        ("reload", web, ["press cmd+r"]), ("refresca la página", "Safari", ["press cmd+r"]), ("find on this page", web, ["press cmd+f"]),
+        ("go to the top of the page", web, ["press cmd+up"]), ("baja hasta el final", web, ["press cmd+down"]),
+        ("full screen", "Notes", ["press control+cmd+f"]), ("hit enter", "Notes", ["press return"]), ("presiona escape", "Notes", ["press escape"]),
+        ("take a screenshot", "Notes", None), ("muestra el escritorio", "Notes", None),
+        ("abre Safari", None, ['open "Safari"']), ("abre la aplicación Claude", None, ['open "Claude"']), ("abre el Finder", None, ['open "Finder"']),
+        ("open the Claude desktop app", None, ['open "Claude"']), ("open the Claude app", None, ['open "Claude"']), ("Open Safari?", None, ['open "Safari"']),
+        ("open Finder,", None, ['open "Finder"']), ("abre el correo", None, ['open "correo"']), ("oye Freefall abre Chrome por favor", None, ['open "Chrome"']), ("ve a bbc.com", None, ['open "https://bbc.com"']), ("abre las descargas", None, ['open "Downloads"']),
+        ("baja", None, ["scroll 320 200 0 960"]), ("sube un poco", None, ["scroll 320 200 0 -240"]), ("baja un poquito", None, ["scroll 320 200 0 240"]),
+        ("siguiente pestaña", None, ["press control+tab"]), ("ve a la pestaña anterior", None, ["press control+shift+tab"]),
+        ("escribe hola", None, ['type "hola"']), ("presiona comando t", None, new_tab),
+        ("acércate", None, ["press cmd+="]), ("aléjate", None, ["press cmd+-"]),
+    ]
+    for text, app, lines in table:
+        assert said(text, app) == lines, text
+    for text, app in (("close tab", "Notes"), ("close tab", "Finder"), ("reload", "Mail"), ("go back", "TextEdit"), ("new tab", None)):
+        assert said(text, app) is None, (text, app)  # the keys mean something else there: Claude's
+    item = {"path": ["Shell", "Close Tab"], "keys": "cmd+shift+w", "enabled": True}
+    assert said("close tab", "Safari", [item]) == ["press cmd+shift+w"]  # the app's own menu item gives the keys
+    assert said("close tab", "Safari", [{**item, "enabled": False}]) is None
+    assert said("forward", "Mail", [{"path": ["Message", "Forward"], "keys": "cmd+shift+f", "enabled": True}]) is None  # that Forward is the email's
+    NoNetwork(monkeypatch)
+
+    async def typed():  # the session hands the front app over, so "reload" runs where it means that
+        async with client("dry-run") as (ws, s):
+            s.front = "Safari"
+            await send(ws, "input.text.append", text="reload")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "press cmd+r"
+            await ack(ws, c)
+            await asyncio.wait_for(s.job, 1)
+
+    asyncio.run(typed())
+
+
+def test_two_quick_commands_joined_by_and_run_in_order(monkeypatch):
+    monkeypatch.setattr("freefall.apps.installed", lambda: ["Safari", "Google Chrome", "Notes"])
+    for text, lines in (
+        ("open Chrome and go to youtube", ['open "Chrome"', 'open "https://www.youtube.com"']),
+        ("abre Safari y ve a bbc.com", ['open "Safari"', 'open "https://bbc.com"']),
+        ("open Safari and new tab", ['open "Safari"', "press cmd+t"]),  # the second half is judged in the app the first one opens
+        ("scroll down and zoom in", ["scroll 320 200 0 960", "press cmd+="]),
+    ):
+        assert said(text) == lines, text
+    assert said("go back and reload", "Safari") == ["press cmd+[", "press cmd+r"]
+    for text in ("open settings and log out", "open Safari and book a flight", "scroll down and click buy", "open Notes and type hello"):
+        assert said(text) is None, text  # one half is not quick: the whole goes to Claude
+    for text, typed in (('type "salt and pepper"', "salt and pepper"), ('escribe "sal y pimienta"', "sal y pimienta")):
+        assert instant.match(text).text == typed  # a typed text keeps its "and"
+
+
+def test_a_search_said_out_loud_opens_its_results():
+    from freefall.safety.addresses import plain_address
+    web = "Google Chrome"
+    for text, app, url in (
+        ("google cats", None, "https://www.google.com/search?q=cats"),
+        ("search youtube for lo fi beats", None, "https://www.youtube.com/results?search_query=lo+fi+beats"),
+        ("search on amazon for usb c cable", None, "https://www.amazon.com/s?k=usb+c+cable"),
+        ("busca café en google", None, "https://www.google.com/search?q=caf%C3%A9"),
+        ("busca gatos en youtube", None, "https://www.youtube.com/results?search_query=gatos"),
+        ("search for the weather in Panama", web, "https://www.google.com/search?q=the+weather+in+Panama"),
+        ("google maps", None, "https://maps.google.com"),
+    ):
+        assert said(text, app) == [f'open "{url}"'], text
+        assert plain_address(url), url  # the address guard lets his own words through on an everyday site
+    assert said("search for shoes", "Notes") is None  # another app has its own search: as today
+    assert said("search for flights to Panama and book one", web) is None  # more than a search: all Claude's
+
+
+def test_words_that_only_mention_a_command_do_not_run_it():
+    for text in ("how do I open a new tab", "don't go back", "I need to reload the printer", "close tab is greyed out",
+                 "no hit enter", "the back door", "baja la voz", "para ir a la tienda"):
+        assert said(text, "Google Chrome") is None, text
+    assert instant.match("type new tab", app="Safari") is None  # typed by Claude, never pressed
+    assert instant.match("type hello and goodbye") is None  # as before: a typed sentence with "and" is Claude's

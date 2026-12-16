@@ -20,9 +20,19 @@ public struct UtteranceText: Equatable, Sendable {
     /// Short commands that are plainly whole: they keep the short wait.
     static let plain: Set<String> = [
         "scroll down", "scroll up", "next tab", "previous tab", "new tab", "close tab", "close this tab", "go back", "go forward", "play", "pause",
+        "reload", "refresh", "reload the page", "refresh the page", "full screen", "hit enter", "take a screenshot", "show desktop",
+        "baja", "sube", "baja un poco", "sube un poco", "siguiente pestana", "pestana siguiente", "pestana anterior", "nueva pestana",
+        "cierra la pestana", "recarga la pagina", "vuelve", "regresa", "pantalla completa", "acercate", "alejate", "haz clic",
     ]
-    /// The same words the engine takes as a stop (`listen.STOP`): alone, they end at once.
-    static let stops: Set<String> = ["stop", "cancel", "wait", "never mind", "nevermind", "hold on", "hang on", "no", "para", "cancela", "espera"]
+    /// The same phrases the engine takes as a stop (`listen.STOP`, a test holds them equal; no accents, "don't" as spoken): alone, they end at once.
+    public static let stops: Set<String> = [
+        "stop", "cancel", "wait", "never mind", "nevermind", "hold on", "hang on", "no", "para", "cancela", "espera", "alto", "basta", "detente",
+        "dejalo", "parate", "esperate", "enough", "that's enough", "forget it", "not that", "hold it", "stop it", "stop doing that", "wait a second",
+        "wait a minute", "wait a moment", "don't send", "don't send it", "no lo mandes", "no lo envies", "ya basta", "ya para", "cancela eso", "para eso",
+        "un momento", "espera un momento", "espera un segundo", "don't do that", "no lo hagas", "no sigas",
+    ]
+    /// His whole utterance is a stop phrase.
+    public static func isStop(_ text: String) -> Bool { stops.contains(words(text).joined(separator: " ")) }
     static let stopWait: TimeInterval = 0.5
     static let shortWait: TimeInterval = 0.7
     static let normalWait: TimeInterval = 1.1
@@ -47,7 +57,7 @@ public struct UtteranceText: Equatable, Sendable {
         if words.isEmpty { return Self.shortWait }
         if Self.stops.contains(line) { return Self.stopWait }
         let open = Self.endsOpen(words) && !Self.whole.contains(line)
-        if Self.plain.contains(line) || (words.count == 2 && words[0] == "open" && !open) { return Self.shortWait }
+        if Self.plain.contains(line) || (words.count == 2 && (words[0] == "open" || words[0] == "abre") && !open) { return Self.shortWait }
         let lead = words.allSatisfy { Self.leadIns.contains($0) || Self.openers.contains($0) }
         return open || lead || Self.bareVerbs.contains(line) ? Self.openWait : Self.normalWait
     }

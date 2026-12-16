@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import re
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from math import copysign
@@ -34,13 +35,35 @@ BUTTON_WAIT_S = 2.0  # a later clause waits this long for its button to appear
 MAX_MENU = 400
 QUIET = frozenset({"scroll", "el_focus", "el_press", "open", "press"})
 QUIET_KEYS = frozenset({("control", "tab"), ("control", "shift", "tab"), ("cmd", "="), ("cmd", "-")})
-STOP = frozenset({"stop", "cancel", "wait", "never mind", "nevermind", "hold on", "hang on", "no", "para", "cancela", "espera"})
-PARTIAL_STOP = STOP - {"hold on", "hang on"}  # half heard they may begin "hold on to that thought": only the finished sentence stops
-NO_WORDS = frozenset({"no", "cancel", "wait", "hold on", "hang on", "don t", "cancela", "espera"})  # alone, while a question waits: they answer it No
+STOP = frozenset({
+    "stop", "cancel", "wait", "never mind", "nevermind", "hold on", "hang on", "no", "para", "cancela", "espera", "alto", "basta", "detente",
+    "dejalo", "parate", "esperate", "enough", "that s enough", "forget it", "not that", "hold it", "stop it", "stop doing that", "wait a second",
+    "wait a minute", "wait a moment", "don t send", "don t send it", "no lo mandes", "no lo envies", "ya basta", "ya para", "cancela eso", "para eso",
+    "un momento", "espera un momento", "espera un segundo", "don t do that", "no lo hagas", "no sigas",
+})  # whole phrases as the ear writes them (no accents, "don't" is "don t"); the app's twin is UtteranceText.stops
+HELD = frozenset({"hold on", "hang on", "hold it", "forget it", "not that", "enough", "that s enough", "don t send", "don t send it", "un momento", "dejalo"})  # may begin a sentence of his own: only the finished sentence stops
+PARTIAL_STOP = STOP - HELD  # half heard they stop a task; "para" alone may be "for", but a request that begins with it replaces the task anyway
+NO_WORDS = frozenset({
+    "no", "cancel", "wait", "hold on", "hang on", "don t", "cancela", "espera", "wait a second", "wait a minute", "wait a moment", "hold it", "not that",
+    "don t send", "don t send it", "no lo mandes", "no lo envies", "un momento", "espera un momento", "espera un segundo", "esperate", "cancela eso", "don t do that", "no lo hagas",
+})  # alone, while a question waits: they answer it No
 FIX_S = 6.0  # a correction after a task ended this recently still goes on with it
-STOP_LEAD = frozenset({"okay", "ok", "please", "um", "uh", "hey", "oh", "freefall", "eh", "este", "pues", "bueno", "o", "sea"})
-STOP_TAIL = frozenset({"that", "it", "now", "please", "right", "everything", "this", "ya", "por", "favor"})
-DONT = frozenset({"no", "nope", "nah", "stop", "cancel", "wait", "hold", "hang", "don", "not", "never", "abort", "espera", "para", "pare", "cancela", "cancelar", "alto", "basta", "detente", "nunca", "jamás", "ni", "ninguna", "nel", "espérate", "cancélalo", "negative", "forget", "scratch", "undo", "oops", "whoa", "wrong", "leave", "esperate", "didn", "shouldn", "wouldn", "won"})
+ANSWER_S = 30.0  # a yes to Claude's own question still answers it this long after it asked
+STOP_LEAD = frozenset({"okay", "ok", "please", "um", "uh", "hey", "oh", "freefall", "eh", "este", "pues", "bueno", "o", "sea", "ya"})
+STOP_TAIL = frozenset({"that", "it", "now", "please", "right", "everything", "this", "ya", "por", "favor", "eso", "esto", "doing", "freefall", "yet", "ahora"})
+NOISE_WORDS = frozenset({
+    "um", "uh", "uhm", "hmm", "hm", "mm", "mhm", "eh", "ah", "oh", "este", "okay", "ok", "yeah", "yes", "yep", "yup", "sure", "si", "vale", "dale", "claro",
+    "bueno", "pues", "perfect", "nice", "good", "great", "cool", "thanks", "thank", "you", "very", "much", "gracias", "muchas", "hello", "hi", "hola",
+    "hey", "freefall", "testing", "test",
+})
+
+
+def _fold(text: str) -> str:
+    """"Déjalo" -> "dejalo": no case, no accents."""
+    return "".join(c for c in unicodedata.normalize("NFD", text.lower()) if not unicodedata.combining(c))
+
+
+DONT = frozenset(map(_fold, {"no", "nope", "nah", "stop", "cancel", "wait", "hold", "hang", "don", "not", "never", "abort", "espera", "para", "pare", "cancela", "cancelar", "alto", "basta", "detente", "nunca", "jamás", "ni", "ninguna", "nel", "espérate", "cancélalo", "negative", "forget", "scratch", "undo", "oops", "whoa", "wrong", "leave", "esperate", "didn", "shouldn", "wouldn", "won", "enough", "déjalo", "párate", "momento"}))
 PRESSY = re.compile(rf"(?:{reflex.PRESS_VERBS}|{reflex.NAV_VERBS})\s", re.IGNORECASE)
 LIVE = object()  # `ears._screen()`: the element list as it is now
 CLIENT_WORDS = {
@@ -97,33 +120,61 @@ class Step:
 
 
 def _only_stop_words(found: list[str]) -> str:
-    """"no, um, stop" -> "stop", "no wait" -> "no": a phrase of nothing but stop words, or "" when another word is in it."""
-    items: list[str] = []
-    for w in (w for w in found if w not in STOP_LEAD):
-        joined = f"{items[-1]} {w}" if items else ""
-        if joined in STOP:
-            items[-1] = joined
-        elif not items or items[-1] != w:
-            items.append(w)
-    if not items or not STOP.issuperset(items):
-        return ""
-    return items[0] if len(items) == 1 else "no" if NO_WORDS.issuperset(items) else "stop"
+    """"no, um, stop" -> "stop", "no wait a second" -> "no": a phrase of nothing but stop words, or "" when another word is in it."""
+    rest, items, i = [w for w in found if w not in STOP_LEAD], [], 0
+    while i < len(rest):
+        n = next((n for n in (4, 3, 2, 1) if " ".join(rest[i : i + n]) in STOP), 0)
+        if not n:
+            return ""
+        phrase = " ".join(rest[i : i + n])
+        if not items or items[-1] != phrase:
+            items.append(phrase)
+        i += n
+    return "" if not items else items[0] if len(items) == 1 else "no" if NO_WORDS.issuperset(items) else "stop"
 
 
 def stop_words(text: str) -> str:
-    """"okay stop that" -> "stop", "stop stop" -> "stop", "no, stop" -> "stop": what a stop word is judged on."""
-    said = words(text)
+    """"okay stop that" -> "stop", "stop stop" -> "stop", "no, stop" -> "stop", "not that" -> "not that": what a stop word is judged on."""
+    said = words(_fold(text))
     found = [w for w, before in zip(said, (None, *said)) if w != before]
     while found and found[0] in STOP_LEAD:
         found.pop(0)
-    while found and found[-1] in STOP_TAIL:
+    hit = _only_stop_words(found)  # "forget it" and "not that" end in a word that is also a tail
+    while not hit and found and found[-1] in STOP_TAIL:
         found.pop()
-    return _only_stop_words(found) or " ".join(found)
+        hit = _only_stop_words(found)
+    return hit or " ".join(found)
 
 
 def says_dont(text: str) -> bool:
     """"no, stop", "wait wait", "hold on", "actually no", "no lo mandes": a don't word among his first words."""
     return not DONT.isdisjoint(stop_words(text).split()[:6])
+
+
+def noise(text: str) -> bool:
+    """"um", "okay", "thank you", "gracias Freefall": nothing for Claude to do and nothing that stops a task."""
+    heard = re.findall(r"\w+", _fold(text))
+    return bool(heard) and NOISE_WORDS.issuperset(heard)
+
+
+def aside(s, t0: float, ran_at: float | None, text: str) -> bool:
+    """Words that leave what runs alone: only where or how for the command before, or noise."""
+    return fragment(s, t0, ran_at, text) or noise(text)
+
+
+def not_a_request(text: str) -> bool:
+    """A stop or noise: Claude is not asked for it, not even early."""
+    return noise(text) or stop_words(text) in STOP
+
+
+def window(parts: Sequence[str], join_s: float) -> float:
+    """How long after Claude's question his words may still answer it: a yes lasts ANSWER_S, other words `join_s`."""
+    return ANSWER_S if noise(" ".join(parts)) else join_s
+
+
+def running(s) -> bool:
+    """Something a stop would end: a task (also one paused while he uses the Mac), an instant command, a question, or other programs looking."""
+    return bool(s.job and not s.job.done()) or s.current is not None or bool(s.asking) or s.resume.pause is not None or s.clock.now() < s.look_until
 
 
 _YES = re.compile(r"(?:yes|yeah|yep|yup|sure|s[ií]|dale|claro|vale|adelante|hazlo|confirm|approve|accept|proceed|go ahead|do it|send it|go for it|go on|carry on)\b", re.IGNORECASE)

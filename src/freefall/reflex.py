@@ -13,17 +13,19 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from . import instant
 from .act.keys import parse_combo
-from .commands import element_name, quote
+from .commands import element_name, parse_line, quote
 from .elements import ACTIONABLE, TEXT_ROLES, ElementTable
-from .safety.offline import judge_name
+from .safety.offline import BROWSERS, judge_name, offline_verdict
 from .textfold import fold
 
 MIN_SCORE = 0.80
 LEAD = 0.10
 ROLE_PENALTY = 0.25
+KIND_LACK = 0.12  # a kind of thing he said (folder, tab) that the name lacks: another name that has it wins
 MAX_TARGET_WORDS = 5
 MAX_SEARCH_WORDS = 6
 MENU_ROLE = "AXMenuItem"
@@ -31,17 +33,40 @@ SEARCH_ROLES = frozenset({"AXSearchField"})
 ROLE_WORDS = {
     "button": frozenset({"AXButton", "AXMenuButton", "AXPopUpButton"}),
     "link": frozenset({"AXLink"}),
-    "tab": frozenset({"AXTab"}),
     "field": TEXT_ROLES,
     "box": TEXT_ROLES,
     "bar": frozenset({"AXTextField", "AXSearchField", "AXComboBox"}),
 }
-STOP_WORDS = frozenset({
+ARTICLES = frozenset({
     "the", "a", "an", "my", "this", "that", "please", "to", "as", "and", "of", "it", "me", "now",
-    "el", "la", "los", "las", "un", "una", "en", "al", "del", "de",
-    "tab", "button", "link", "field", "box", "bar", "icon", "menu", "option", "item", "row",
-    "checkbox", "toggle", "switch", "channel", "folder", "app",
+    "el", "la", "los", "las", "un", "una", "en", "al", "del", "este", "esta", "ese", "esa",
 })
+ROLE_NOUNS = frozenset({"button", "link", "field", "box", "bar", "icon", "menu", "option", "item", "row", "checkbox", "toggle", "switch"})
+KINDS = {  # the kind of thing a word names: said or named, it never counts as part of the name, but two different kinds never match
+    "tab": "tab", "pestana": "tab", "folder": "folder", "carpeta": "folder", "channel": "channel", "canal": "channel", "app": "app",
+    "session": "chat", "sessions": "chat", "sesion": "chat", "chat": "chat", "conversation": "chat", "conversacion": "chat",
+    "file": "file", "archivo": "file", "article": "article", "articulo": "article", "video": "video",
+}
+FREE_KINDS = frozenset({"chat", "file", "article", "video"})  # a name that lacks one of these loses nothing
+FILLERS = frozenset({"one", "ones", "with", "con", "de"})
+STOP_WORDS = ARTICLES | ROLE_NOUNS | FILLERS | KINDS.keys()
+ORDINALS = frozenset({"first", "second", "third", "fourth", "fifth", "last", "next", "previous", "other", "another", "same", "primer", "primero", "otro", "otra"})
+CLOSING = frozenset({"close", "quit", "exit", "cerrar", "cierra", "salir"})
+SAME_THING = (  # everyday words for one button or menu item
+    ("refresh", "reload", "reload page", "refresh page", "recarga", "recarga pagina", "recargar", "recargar pagina", "actualizar",
+     "actualizar pagina", "volver a cargar", "volver a cargar la pagina"),
+    ("new email", "new mail", "new message", "compose", "compose email", "compose new email", "compose new mail", "compose new message",
+     "write new email", "nuevo correo", "nuevo mensaje", "redactar", "redactar correo", "redactar nuevo correo"),
+    ("check mail", "check email", "check for new mail", "check new mail", "get mail", "get new mail", "revisa correo", "revisar correo",
+     "obtener correo nuevo", "obtener correo", "buscar correo nuevo"),
+    ("full screen", "fullscreen", "enter full screen", "pantalla completa", "entrar en pantalla completa"),
+    ("preferences", "settings", "preferencias", "ajustes", "configuracion"),
+)
+ONE_WAY = {  # "archive this email" is the Archive button, and never Delete
+    "archive email": ("archive",), "archive mail": ("archive",), "delete email": ("delete",), "delete mail": ("delete",),
+    "archivar correo": ("archivar",), "archiva correo": ("archivar",),
+    "eliminar correo": ("eliminar",), "elimina correo": ("eliminar",), "borrar correo": ("borrar",), "borra correo": ("borrar",),
+}
 FOCUS_SEARCH_WORDS = frozenset({"search", "search field", "the search field"})
 PRESS_VERBS = (
     r"(?:click|press|tap|hit|push|select|choose|pick|toggle|activate|add"
@@ -61,6 +86,10 @@ _CLAUSE_BREAK = re.compile(r"\s*(?:;|,?\s*\b(?:and\s+)?then\b)\s*", re.IGNORECAS
 _CONDITION = re.compile(r"\b(?:if|when|whenever|unless|until|once|after|before|while|don.?t|do not|never)\b", re.IGNORECASE)
 _SEARCH_RAW = re.compile(rf"\b{SEARCH_VERBS}\s+(.+?)(?:[\s,]+please)?[\s.!]*$", re.IGNORECASE)
 _PLACE = re.compile(r"^(.+?)\s+in\s+(my\s+)?(\w+(?:\s\w+)?)$", re.IGNORECASE)
+_SETTINGS_ASK = re.compile(r"(?:open|show|go to|abre|muestra|ve a|ir a)(?: (?:the|my|el|mi))? (?:settings|preferences|preferencias|ajustes|configuracion)")
+_PLAIN_QUERY = re.compile(r"\w+(?:[ '\-]\w+)*")  # words only: no address, no scheme
+_NO_KINDS: frozenset[str] = frozenset()
+_ROLE_KINDS = {"AXTab": frozenset({"tab"})}
 
 
 @dataclass(frozen=True)
@@ -71,11 +100,21 @@ class Reflex:
     why: str = ""  # an instant command that cannot run here, in plain words (then no lines)
 
 
+class _Phrase(NamedTuple):
+    """Words spoken or named: the ones that tell things apart, the kinds of thing, and every skipped kind or filler."""
+
+    words: tuple[str, ...]
+    kinds: frozenset[str]
+    soft: frozenset[str]
+
+
 @dataclass(frozen=True)
 class _Option:
     kind: str
     role: str
-    words: tuple[str, ...]  # the name's content words, set once
+    name: str
+    named: _Phrase  # set once
+    key: tuple  # two options with the same key are the same thing: the menu item hides behind its button
     enabled: bool
     lines: tuple[str, ...] | None  # None: a reflex cannot press it, but it still competes
     early: bool
@@ -85,21 +124,31 @@ def find(text: str, *, table: ElementTable | None = None, menu: Sequence[dict] =
          pointer: tuple[int, int] | None = None, last_scroll: tuple | None = None, now: float | None = None,
          app: str | None = None) -> Reflex | None:
     """The one command the request names: an instant one when the frame `size` is given, else a control on this screen."""
-    if size is not None and (intent := instant.match(text, last_scroll=last_scroll, now=now)):
-        try:
-            return Reflex(tuple(instant.plan(intent, *size, pointer)), "instant", True)
-        except instant.InstantError as exc:
-            return Reflex((), "instant", False, str(exc))
+    words = instant.without_fillers(_norm(text))
+    if size is not None:
+        if own := _own_settings(words, table, menu, app):
+            return own
+        if intent := instant.match(text, last_scroll=last_scroll, now=now, app=app, menu=menu):
+            try:
+                return Reflex(tuple(instant.plan(intent, *size, pointer)), "instant", True)
+            except instant.InstantError as exc:
+                return Reflex((), "instant", False, str(exc))
     if _NEEDS_THOUGHT.search(text.lower()):
         return None
-    words = instant.without_fillers(_norm(text))
     if words in FOCUS_SEARCH_WORDS:
         return _search_field(table, None)
     if _SEARCH_VERB.match(words):
         raw = _SEARCH_RAW.search(text)
         query = _search_query(words) and raw and _without_place(raw.group(1), app)
-        return _search_field(table, query) if query else None
+        return _search_field(table, query, app, menu) if query else None
     return _press(table, menu, words)
+
+
+def _own_settings(words: str, table: ElementTable | None, menu: Sequence[dict], app: str | None) -> Reflex | None:
+    """"open settings" opens the Settings of the app in front when it has them; "open system settings" is the Mac's. Finder is the desktop: the Mac's."""
+    if not _SETTINGS_ASK.fullmatch(words) or _norm(app or "") == "finder":
+        return None
+    return _press(table, menu, "settings")
 
 
 def clauses(text: str) -> list[str]:
@@ -120,12 +169,11 @@ def _norm(text: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9 ]+", " ", plain).split())
 
 
-def _content(words: str) -> list[str]:
-    return [w for w in words.split() if w not in STOP_WORDS]
-
-
-def _name_words(name: str) -> tuple[str, ...]:
-    return tuple(_content(_norm(name)) or _norm(name).split())
+def _phrase(text: str) -> _Phrase:
+    """The words that tell things apart (all of them when there are no others), the kinds of thing and the skipped words."""
+    said = _norm(text).split()
+    soft = frozenset(w for w in said if w in KINDS or w in FILLERS)
+    return _Phrase(tuple(w for w in said if w not in STOP_WORDS) or tuple(said), frozenset(KINDS[w] for w in soft if w in KINDS), soft)
 
 
 def _without_place(query: str, app: str | None) -> str:
@@ -144,7 +192,7 @@ def _search_query(words: str) -> str | None:
     return query
 
 
-def _search_field(table: ElementTable | None, query: str | None) -> Reflex | None:
+def _search_field(table: ElementTable | None, query: str | None, app: str | None = None, menu: Sequence[dict] = ()) -> Reflex | None:
     """Focus the one search field on screen, or type the query into it."""
     field = _only_search_field(table)
     if field is None:
@@ -154,7 +202,19 @@ def _search_field(table: ElementTable | None, query: str | None) -> Reflex | Non
         return None
     if query is None:
         return Reflex((f"focus #{n}",), "element", early=True)
-    return Reflex((f"type #{n} {quote(query)}",), "element", early=False)
+    line = f"type #{n} {quote(query)}"
+    return Reflex((line, *_submit(line, query, table, app, menu)), "element", early=False)
+
+
+def _submit(line: str, query: str, table: ElementTable | None, app: str | None, menu: Sequence[dict]) -> tuple[str, ...]:
+    """Return after a query typed in a browser's bar, so it runs; never for an address, and only when the guard lets Return run without asking.
+
+    Other apps filter as he types, and a Return there would open the top hit.
+    """
+    if re.sub(r"[^a-z0-9]", "", (app or "").lower()) not in BROWSERS or not _PLAIN_QUERY.fullmatch(query):
+        return ()
+    typed, enter = parse_line(line, elements=table), parse_line("press return")
+    return ("press return",) if offline_verdict(enter, app=app, table=table, after=typed, menu=menu).action == "allow" else ()
 
 
 def _only_search_field(table: ElementTable | None) -> tuple[int, dict] | None:
@@ -175,14 +235,15 @@ def _press(table: ElementTable | None, menu: Sequence[dict], words: str) -> Refl
     if not all(isinstance(item, dict) for item in menu):
         return None
     target_words = _verb_object(words)
-    target = _content(target_words) or target_words.split()
-    if not target or len(target) > MAX_TARGET_WORDS:
-        return None
-    hints = frozenset(w for w in target_words.split() if w in ROLE_WORDS)
+    target = _phrase(target_words)
+    if not target.words or len(target.words) > MAX_TARGET_WORDS or (ORDINALS.intersection(target.words) and {"one", "ones"} & target.soft):
+        return None  # "the first one" is a place in a list, not a name
+    roles = set().union(*(ROLE_WORDS[w] for w in target_words.split() if w in ROLE_WORDS))
     elements = _element_options(table)
-    shown = {option.words for option in elements}
-    options = elements + [o for o in map(_menu_option, menu) if o.words not in shown]
-    best = _pick(options, (target, _content(words)), hints)
+    shown = {option.key for option in elements}
+    options = elements + [o for o in map(_menu_option, menu) if o.key not in shown]
+    spoken = list(dict.fromkeys((target, _phrase(words))))
+    best = _pick(options, spoken, frozenset().union(*(_ALIASES.get(" ".join(p.words), ()) for p in spoken)), roles)
     if best is None or best.lines is None or not best.enabled:
         return None
     return Reflex(best.lines, best.kind, best.early)
@@ -202,10 +263,13 @@ def _element_options(table: ElementTable | None) -> list[_Option]:
 def _element_option(n: int, el: dict) -> _Option:
     role = str(el.get("role") or "")
     focus = role in TEXT_ROLES
+    name = element_name(el)
     return _Option(
         kind="element",
         role=role,
-        words=_name_words(element_name(el)),
+        name=name,
+        named=(named := _phrase(name)),
+        key=_key(named),
         enabled=el.get("enabled") is not False,
         lines=(f"{'focus' if focus else 'press'} #{n}",) if role in ACTIONABLE else None,
         early=focus or role == "AXTab",
@@ -220,43 +284,80 @@ def _menu_option(item: dict) -> _Option:
     return _Option(
         kind="menu",
         role=MENU_ROLE,
-        words=_name_words(name),
+        name=name,
+        named=(named := _phrase(name)),
+        key=_key(named),
         enabled=item.get("enabled") is True,
         lines=lines,
         early=False,
     )
 
 
-def _pick(options: list[_Option], phrases: tuple[list[str], list[str]], hints: frozenset[str]) -> _Option | None:
+def _pick(options: list[_Option], phrases: list[_Phrase], aliases: frozenset[tuple[str, ...]], roles: set[str]) -> _Option | None:
     """The one clear best option, or None when the best is weak or tied."""
     scored = []
     for option in options:
-        score = max(_score(option, words, hints) for words in phrases)
+        score, phrase = _best_for(option, phrases, aliases, roles)
         if score > 0:
-            scored.append((score, option))
-    scored.sort(key=lambda pair: pair[0], reverse=True)
-    if not scored:
+            scored.append((score, option, phrase))
+    scored.sort(key=lambda found: found[0], reverse=True)
+    if not scored or scored[0][0] < MIN_SCORE:
         return None
-    best_score, best = scored[0]
-    if best_score < MIN_SCORE:
+    if len(scored) > 1 and scored[0][0] - scored[1][0] < LEAD:
         return None
-    if len(scored) > 1 and best_score - scored[1][0] < LEAD:
-        return None
-    return best
+    _, best, phrase = scored[0]
+    return None if _loose_and_risky(best, phrase) else best
 
 
-def _score(option: _Option, words: list[str], hints: frozenset[str]) -> float:
-    base = _match_score(words, option.words)
-    if base and hints and option.role not in _hinted_roles(hints):
-        base -= ROLE_PENALTY
+def _best_for(option: _Option, phrases: list[_Phrase], aliases: frozenset[tuple[str, ...]], roles: set[str]) -> tuple[float, _Phrase]:
+    """The best score any spoken phrase gives this option, and the phrase; another name for it counts as said exactly."""
+    score, phrase = max(((_score(option, p, roles), p) for p in phrases), key=lambda pair: pair[0])
+    if option.named.words in aliases and not option.named.kinds and (exact := 1 - _role_penalty(option, roles)) > score:
+        return exact, _EXACT
+    return score, phrase
+
+
+def _role_penalty(option: _Option, roles: set[str]) -> float:
+    return ROLE_PENALTY if roles and option.role not in roles else 0.0
+
+
+def _score(option: _Option, spoken: _Phrase, roles: set[str]) -> float:
+    named = option.named
+    if spoken.kinds and named.kinds and spoken.kinds.isdisjoint(named.kinds):
+        return 0.0  # "new folder" is never "New Tab"
+    base = _match_score(spoken.words, named.words)
+    if base:
+        base -= _role_penalty(option, roles)
+    if base and spoken.kinds - named.kinds - FREE_KINDS - _ROLE_KINDS.get(option.role, _NO_KINDS):
+        base -= KIND_LACK
     return base
 
 
-def _hinted_roles(hints: frozenset[str]) -> set[str]:
-    return set().union(*(ROLE_WORDS[h] for h in hints))
+def _loose_and_risky(option: _Option, spoken: _Phrase) -> bool:
+    """A name that sends, deletes or closes never gets pressed because a word he said was skipped: "send the file" is not "Send"."""
+    if not spoken.soft - option.named.soft:
+        return False
+    verdict = judge_name(option.name)  # one that waits for his Yes is safe: only a countdown can go ahead alone
+    return bool(verdict and verdict.auto) or not CLOSING.isdisjoint(option.named.words)
 
 
-def _match_score(words: list[str], name_words: Sequence[str]) -> float:
+def _key(named: _Phrase) -> tuple:
+    return (_GROUP.get(" ".join(named.words), named.words), named.kinds)
+
+
+def _alias_tables() -> tuple[dict[str, frozenset[tuple[str, ...]]], dict[str, int]]:
+    """What else the same words are called ("refresh" is "Reload"), and which group each name belongs to."""
+    groups = [[_phrase(text).words for text in group] for group in SAME_THING]
+    aliases = {" ".join(w): frozenset(o for o in group if o != w) for group in groups for w in group}
+    aliases |= {key: frozenset(_phrase(t).words for t in names) for key, names in ONE_WAY.items()}
+    return aliases, {" ".join(w): i for i, group in enumerate(groups) for w in group}
+
+
+_ALIASES, _GROUP = _alias_tables()
+_EXACT = _Phrase((), _NO_KINDS, _NO_KINDS)  # said with no word skipped
+
+
+def _match_score(words: Sequence[str], name_words: Sequence[str]) -> float:
     """1.0 exact, 0.9 one slipped letter, 0.55 to 1.0 when every spoken word is in the name, else 0."""
     if not words or not name_words:
         return 0.0
@@ -270,7 +371,7 @@ def _match_score(words: list[str], name_words: Sequence[str]) -> float:
     return 0.55 + 0.45 * (len(words) / len(name_words))
 
 
-def _each_word_found(words: list[str], name_words: list[str]) -> bool:
+def _each_word_found(words: Sequence[str], name_words: Sequence[str]) -> bool:
     unused = list(name_words)
     for word in words:
         match = next((u for u in unused if _same_word(word, u)), None)
@@ -286,6 +387,8 @@ def _same_word(a: str, b: str) -> bool:
 
 def _one_slip(a: str, b: str) -> bool:
     """One letter changed, swapped with its neighbour, dropped or added inside: "deleted" is not "delete"."""
+    if abs(len(a) - len(b)) > 1:
+        return False
     if len(a) == len(b):
         diff = [i for i, (x, y) in enumerate(zip(a, b)) if x != y]
         return len(diff) == 1 or (len(diff) == 2 and diff[1] - diff[0] == 1 and a[diff[0] : diff[1] + 1][::-1] == b[diff[0] : diff[1] + 1])

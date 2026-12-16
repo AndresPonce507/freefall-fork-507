@@ -42,7 +42,7 @@ public enum AXSearch {
     }
 
     public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000) -> (String?, [AXElementInfo]) {
-        let (name, found, _, _) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
+        let (name, found, _, _, _) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
         return (name, found.map(\.info))
     }
 
@@ -52,9 +52,9 @@ public enum AXSearch {
     /// asked of the app once (a password field is never listed, so never marked).
     static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int, enoughMain: Int = .max,
                         log: (String) -> Void = { NSLog("Freefall: %@", $0) })
-        -> (String?, [(node: AXNode, info: AXElementInfo, snapshot: ElementSnapshot, inMain: Bool)], truncated: Bool, focused: AXUIElement?)
+        -> (String?, [(node: AXNode, info: AXElementInfo, snapshot: ElementSnapshot, inMain: Bool)], truncated: Bool, focused: AXUIElement?, nothing: NothingListed?)
     {
-        guard let a, let m = mapping else { return (nil, [], false, nil) }
+        guard let a, let m = mapping else { return (nil, [], false, nil, nil) }
         let started = ProcessInfo.processInfo.systemUptime
         WebAXSwitch.shared.activate(a)
         let root = AXNode.application(pid: a.processIdentifier)
@@ -73,16 +73,20 @@ public enum AXSearch {
                 guard let info = info(from: r, mapping: m), let snap = ElementReader.snapshot(r, pid: a.processIdentifier) else { return nil }
                 return (n, info, snap, r.inMain)
             })
+        var nothing: NothingListed?
         if WebAccessibility.listsNothing(found.map(\.info.role)) {
             WebAXSwitch.shared.nudge(a)
             let now = ProcessInfo.processInfo.systemUptime
+            let t = limits.tally
+            nothing = NothingListed(windows: windowsFound, roots: windows.count, read: t.read, offDisplay: t.offDisplay, covered: t.covered,
+                                    unnamed: t.unnamed, seconds: now - started)
             if lastNote.map({ $0.pid != a.processIdentifier || now - $0.at > 10 }) ?? true {  // one line per app, not one per retry
                 lastNote = (a.processIdentifier, now)
                 log(nothingListedNote(app: a.bundleIdentifier, front: a.isActive, windowsFound: windowsFound, roots: windows.count,
                                       tally: limits.tally, took: now - started))
             }
         }
-        return (a.localizedName, found, truncated, focused)
+        return (a.localizedName, found, truncated, focused, nothing)
     }
 
     /// The one line for an app that listed nothing: counts only, no titles or page text, so the next one tells the causes apart.

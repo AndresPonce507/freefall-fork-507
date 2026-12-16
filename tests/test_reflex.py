@@ -63,6 +63,11 @@ def test_searching_types_his_own_words():
     assert find("search for salt and pepper", table=field) == Reflex(('type #1 "salt and pepper"',), "element", False)
     assert find("search for salt and open mail", table=field) is None
     assert find("click To", table=_screen(("AXTextField", "To"))) == Reflex(("focus #1",), "element", True)
+    bar = _screen(("AXTextField", "Address and search bar"))
+    assert find("search for Panama weather", table=bar, app="Google Chrome").lines == ('type #1 "Panama weather"', "press return")
+    assert find("search for example.com", table=bar, app="Google Chrome").lines == ('type #1 "example.com"',)
+    assert find("search for Panama weather", table=field, app="Notes").lines == ('type #1 "Panama weather"',)
+    assert find("search for lunch", table=_screen(("AXTextField", "Search message")), app="Safari").lines == ('type #1 "lunch"',)
 
 
 def test_search_in_app_types_only_the_query():
@@ -81,3 +86,68 @@ def test_clauses_split_on_then():
     assert clauses("open Notes then make a new note") == ["open Notes", "make a new note"]
     for text in ("if it's unread then archive it", "wait until it finishes, then click send", "Do not send, then stop"):
         assert clauses(text) == [text]
+
+
+def _menu(*items: tuple[str, str]) -> list[dict]:
+    return [{"path": ["File", name], "keys": keys, "enabled": True} for name, keys in items]
+
+
+def _press(n: int) -> Reflex:
+    return Reflex((f"press #{n}",), "element", False)
+
+
+def test_new_folder_never_opens_a_tab():
+    menu = _menu(("New Tab", "cmd+t"), ("New Folder", "cmd+shift+n"), ("New Window", "cmd+n"))
+    assert find("new folder", menu=menu) == Reflex(("press cmd+shift+n",), "menu", False)
+    assert find("new tab", menu=menu) == Reflex(("press cmd+t",), "menu", False)
+    assert find("new folder", menu=menu[:1]) is None
+    assert find("new", menu=menu) is None
+    assert find("close this tab", menu=_menu(("Close Window", "cmd+w"))) is None
+    assert find("close tab", menu=_menu(("Close Window", "cmd+w"), ("Close Tab", "cmd+shift+w"))) == Reflex(
+        ("press cmd+shift+w",), "menu", False)
+    files = _screen(("AXButton", "Delete Folder"), ("AXButton", "Delete File"), ("AXButton", "New Tab"))
+    assert find("delete file", table=files) == _press(2)
+    assert find("delete the folder", table=files) == _press(1)
+    assert find("new tab", table=files) == _press(3)
+
+
+def test_the_kind_of_thing_he_names_is_not_part_of_its_name():
+    sessions = _screen(("AXButton", "Jarvis MacBook"), ("AXButton", "Jarvis Mac mini"), ("AXRow", "Ana"))
+    assert find("open the Jarvis MacBook session", table=sessions) == _press(1)
+    assert find("um open the jarvis mac mini one", table=sessions) == _press(2)
+    assert find("open the chat with Ana", table=sessions) == _press(3)
+    assert find("abre el chat de Ana", table=sessions) == _press(3)
+    assert find("open the file Ana", table=_screen(("AXRow", "Ana"), ("AXRow", "Ana Folder"))) == _press(1)
+    assert find("open session", table=_screen(("AXButton", "Session"))) == _press(1)
+    assert find("new chat", table=_screen(("AXButton", "New chat with files"), ("AXButton", "New chat"))) == _press(2)
+    assert find("send the file", table=_screen(("AXButton", "Send"))) is None
+    assert find("close this tab", table=_screen(("AXButton", "Close"))) is None
+
+
+def test_everyday_words_find_the_button_with_another_name():
+    mail = _screen(("AXButton", "Get New Mail"), ("AXButton", "New Message"), ("AXButton", "Archive"), ("AXButton", "Delete"))
+    assert [find(t, table=mail) for t in ("check mail", "new email", "archive this email", "delete this email")] == [
+        _press(1), _press(2), _press(3), _press(4)]
+    assert find("archive this email", table=_screen(("AXButton", "Delete"))) is None
+    assert find("delete this email", table=_screen(("AXButton", "Delete Folder"))) is None
+    assert find("compose a new email", table=_screen(("AXButton", "Compose"))) == _press(1)
+    assert find("revisa el correo", table=_screen(("AXButton", "Obtener correo nuevo"))) == _press(1)
+    menu = _menu(("Reload This Page", "cmd+r"), ("Enter Full Screen", "control+cmd+f"), ("Settings…", "cmd+,"))
+    assert find("refresh", menu=menu) == Reflex(("press cmd+r",), "menu", False)
+    assert find("full screen", menu=menu) == Reflex(("press control+cmd+f",), "menu", False)
+    assert find("preferences", menu=menu) == Reflex(("press cmd+,",), "menu", False)
+    app = (1440, 900)
+    here = _screen(("AXButton", "Settings"))
+    assert find("open settings", table=here, size=app) == _press(1)
+    assert find("open settings", menu=menu, size=app, app="Notes") == Reflex(("press cmd+,",), "menu", False)
+    assert find("open settings", menu=menu, size=app, app="Finder").kind == "instant"
+    assert find("open system settings", table=here, menu=menu, size=app).kind == "instant"
+
+
+def test_two_that_fit_equally_go_to_claude():
+    sessions = _screen(("AXButton", "Jarvis MacBook"), ("AXButton", "Jarvis Mac mini"))
+    assert find("open the Jarvis session", table=sessions) is None
+    assert find("open the first one", table=sessions) is None
+    assert find("open the first one", table=_screen(("AXButton", "First"))) is None
+    assert find("open the chat with Ana", table=_screen(("AXRow", "Ana"), ("AXButton", "Ana"))) is None
+    assert find("new email", table=_screen(("AXButton", "Compose"), ("AXButton", "New Message"))) is None

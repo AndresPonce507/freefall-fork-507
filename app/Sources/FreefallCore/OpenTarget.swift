@@ -28,7 +28,7 @@ public enum OpenTarget: Equatable, Sendable {
 
     public static func appDirectories(home: String) -> [String] {
         ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities",
-         home + "/Applications"]
+         "/System/Library/CoreServices", home + "/Applications"]
     }
 
     static func mailLink(_ url: URL) -> String? {
@@ -44,7 +44,8 @@ public enum OpenTarget: Equatable, Sendable {
     static let aliases: [String: String] = {
         var a = ["vs code": "Visual Studio Code", "vscode": "Visual Studio Code", "code": "Visual Studio Code",
                  "settings": "System Settings", "system preferences": "System Settings", "imessage": "Messages",
-                 "texts": "Messages", "itunes": "Music"]
+                 "texts": "Messages", "itunes": "Music", "mensajes": "Messages", "correo": "Mail", "notas": "Notes",
+                 "calendario": "Calendar", "contactos": "Contacts", "mapas": "Maps"]
         for m in ["word", "excel", "powerpoint", "outlook", "teams", "onenote"] { a[m] = "Microsoft " + m }
         return a
     }()
@@ -68,7 +69,7 @@ public enum OpenTarget: Equatable, Sendable {
         let low = spoken.lowercased().trimmingCharacters(in: .whitespaces)
         let exact = low.hasSuffix(".app") ? String(low.dropLast(4)) : low
         if let hit = names.first(where: { $0.lowercased() == exact }) { return hit }
-        var w = words(exact).filter { $0 != "the" && $0 != "app" }
+        var w = words(exact).filter { $0 != "the" && $0 != "app" && $0 != "desktop" }
         if w.isEmpty { w = words(exact) }
         let key = w.joined(separator: " ")
         let said = w.joined()

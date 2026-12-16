@@ -16,6 +16,11 @@
     keep scrolling [down] | keep going | keep doing it | sigue bajando
                                -> the same scroll, again and again (server/keep.py)
 
+    new tab, close tab, reload, go back, full screen, ...   (quick.py: the keys, only in an app where they mean that)
+    google X | search youtube for X | busca X en google      -> open "<results page>"
+    <quick> and <quick>        -> both, in order (only when each is a quick command alone)
+    abre, ve a, baja, sube, escribe, presiona, haz clic, acércate ...   the same, in Spanish
+
 A match becomes ordinary command lines. The session runs them through the
 safety gate and its mode (dry-run, background, drive) exactly like lines a
 model wrote. Anything else, including a phrase that only looks like one of
@@ -27,11 +32,13 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
-from . import apps
+from . import apps, quick
 from .act.keys import parse_combo
 from .commands import MAX_TYPE_CHARS, quote
+from .textfold import fold
 
 REPEAT_WINDOW_S = 15.0
 NOTCH_PX = 240  # one scroll notch: 6 lines of 40 px in screenshot space, about a fifth of a browser page (5 lines moved 122 points, measured)
@@ -69,16 +76,19 @@ SITES = {
     "amazon": "https://www.amazon.com", "wikipedia": "https://www.wikipedia.org", "reddit": "https://www.reddit.com",
 }
 # Words that mean nothing before or after a request: the one list instant, reflex and early share.
-FILLERS = ("ok", "okay", "so", "um", "uh", "hey", "now", "please", "freefall", "good", "great", "perfect", "nice", "can you", "could you", "would you")
+FILLERS = ("ok", "okay", "so", "um", "uh", "hey", "now", "please", "freefall", "good", "great", "perfect", "nice", "can you", "could you", "would you", "oye", "pues", "por favor")
 FILLER = "|".join(FILLERS)
 _LEADING = re.compile(rf"^(?:(?:{FILLER})[,\s]+)+", re.I)
 _SCROLL = re.compile(
     r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:(?:little|tiny)\s+)?bit|a\s+little|a\s+lot|more))?$",
     re.I,
 )
-_TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
-_ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
-_CLICK = re.compile(r"^(double[\s-]?click|right[\s-]?click|click)(?:\s+(?:here|there|it|that))?$", re.I)
+_SCROLL_ES = re.compile(r"^(baja|bajar|sube|subir)(?:\s+(?:la\s+pagina|(un\s+poquito|un\s+poco|poquito|poco)|(mucho|bastante)))?$")
+_TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+|la\s+)?(?:(next|previous|prev|siguiente|anterior)\s+(?:tab|pestana)|(?:tab|pestana)\s+(siguiente|anterior))$", re.I)
+_ZOOM = re.compile(r"^(?:zoom\s+(in|out)|(acerca(?:te)?)|aleja(?:te)?)$", re.I)
+_CLICK = re.compile(
+    r"^(?:(double[\s-]?click|right[\s-]?click|click)(?:\s+(?:here|there|it|that))?"
+    r"|(?:haz\s+)?(doble\s+)?cli(?:c|ck)(\s+derecho)?(?:\s+(?:aqui|ahi|alli|en\s+(?:eso|esto|aqui|ahi)))?)$", re.I)
 _WAY = r"(?:scroll\s+(up|down)\s+)?"
 _SMALL = r"(?:(?:a\s+)?(?:(?:little|tiny|wee)(?:\s+bit)?|bit))"
 _REPEAT = re.compile(
@@ -103,7 +113,7 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat
+    kind: str  # open | scroll | press | click | type | repeat | seq
     text: str = ""  # open: the name; type: the text
     then: str = ""  # open: a web address to open once `text` (a browser) is open
     keys: tuple[str, ...] = ()
@@ -112,11 +122,12 @@ class Intent:
     button: str = "left"
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more or less, 1.5 = more
+    parts: tuple[Intent, ...] = ()  # seq: two quick commands, run in this order
 
 
 def without_fillers(text: str) -> str:
     """`text` without the fillers it begins with and a "please" that ends it."""
-    return re.sub(r"[,\s]+please$", "", _LEADING.sub("", text), flags=re.I)
+    return re.sub(r"[,\s]+(?:please|por favor)$", "", _LEADING.sub("", text), flags=re.I)
 
 
 def _clean(text: str) -> str:
@@ -143,102 +154,181 @@ def _visit(s: str) -> Intent | None:
     return Intent("open", text=BROWSERS[site[2].lower()], then=url) if site[2] else Intent("open", text=url)
 
 
-def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: float | None = None) -> Intent | None:
+@dataclass(frozen=True)
+class _Said:
+    """What he said, cleaned, and what is known when he said it."""
+
+    s: str
+    low: str  # lower case, no accents
+    verb: str
+    rest: str
+    last_scroll: tuple[float, int, int] | None
+    now: float | None
+    app: str | None
+    menu: Sequence[dict]
+
+
+def _typed(rest: str) -> Intent | None:
+    q = _quoted(rest)
+    if q is not None:
+        body = q
+    else:
+        # Unquoted: literal text only when it does not read like a task
+        # ("type a reply to Anna" goes to the model; quote it to type it).
+        body = rest
+        if _ARTICLE.match(body) or _TASKY.search(body) or _LINE_BREAK.search(body) or _NOISE.search(body):
+            return None
+        body = _SPOKEN_MARK.sub(lambda m: _MARKS[m[1].lower()], body)
+    if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
+        return None
+    return Intent("type", text=body)
+
+
+def _quick(a: _Said) -> Intent | None:
+    keys = quick.row(a.low, a.app, a.menu)
+    return Intent("press", keys=keys) if keys else None
+
+
+def _search(a: _Said) -> Intent | None:
+    if a.low in SITES and a.low.startswith("google "):
+        return Intent("open", text=SITES[a.low])
+    url = quick.search(a.s, a.app)
+    return Intent("open", text=url) if url else None
+
+
+def _visit_said(a: _Said) -> Intent | None:
+    return _visit(a.s)
+
+
+def _open(a: _Said) -> Intent | None:
+    if a.verb != "open" or not a.rest:
+        return None
+    name = re.sub(r"^(the|my)\s+", "", a.rest, flags=re.I).strip()
+    name = re.sub(r"\s+(?:desktop\s+)?(app|application)$", "", name, flags=re.I).strip()
+    name = re.sub(r"\s+folder$", "", name, flags=re.I).strip()
+    name = apps.FOLDERS_ES.get(fold(name).lower(), name)
+    if name.lower() in SITES:
+        return Intent("open", text=SITES[name.lower()])
+    if (
+        not name
+        or len(name) > MAX_OPEN_CHARS
+        or len(name.split()) > 4
+        or not _OPEN_NAME.match(name)
+        or _ARTICLE.match(name)
+        or _TASKY.search(name)
+        or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
+        or not apps.opens(name)
+    ):
+        return None
+    return Intent("open", text=name)
+
+
+def _scroll_es(a: _Said) -> Intent | None:
+    m = _SCROLL_ES.match(a.low)
+    if not m:
+        return None
+    sign = 1 if m[1].startswith("baj") else -1
+    return Intent("scroll", dy=sign * (1 if m[2] else 8 if m[3] else DEFAULT_NOTCHES) * NOTCH_PX)
+
+
+def _scroll(a: _Said) -> Intent | None:
+    m = _SCROLL.match(a.low)
+    if not m:
+        return None
+    sign = 1 if m.group(1) == "down" else -1
+    notches = DEFAULT_NOTCHES
+    if m.group(2):
+        notches = int(m.group(2))
+        if not 1 <= notches <= MAX_NOTCHES:
+            return None
+    elif m.group(3):
+        word = m.group(3)
+        notches = 8 if "lot" in word else DEFAULT_NOTCHES if word == "more" else 1
+    return Intent("scroll", dy=sign * notches * NOTCH_PX)
+
+
+def _tab(a: _Said) -> Intent | None:
+    m = _TAB.match(a.low)
+    if not m:
+        return None
+    keys = ("control", "tab") if (m[1] or m[2]) in ("next", "siguiente") else ("control", "shift", "tab")
+    return Intent("press", keys=keys)
+
+
+def _zoom(a: _Said) -> Intent | None:
+    m = _ZOOM.match(a.low)
+    if not m:
+        return None
+    return Intent("press", keys=("cmd", "=") if m[1] == "in" or m[2] else ("cmd", "-"))
+
+
+def _press(a: _Said) -> Intent | None:
+    if a.verb not in ("press", "hit") or not a.rest:
+        return None
+    chord = re.sub(r"^(the\s+)", "", a.rest, flags=re.I)
+    chord = re.sub(r"\s+(key|keys)$", "", chord, flags=re.I).strip()
+    words = chord.replace("+", " ").split()
+    if not words or len(words) > 5:
+        return None
+    keys = parse_combo("+".join(quick.key_words(words)))
+    return Intent("press", keys=tuple(keys)) if keys is not None else None
+
+
+def _click(a: _Said) -> Intent | None:
+    m = _CLICK.match(a.low)
+    if not m:
+        return None
+    word = (m.group(1) or ("doubleclick" if m.group(2) else "rightclick" if m.group(3) else "click")).replace("-", "").replace(" ", "")
+    if word == "doubleclick":
+        return Intent("click", count=2)
+    return Intent("click", button="right") if word == "rightclick" else Intent("click")
+
+
+def _repeat(a: _Said) -> Intent | None:
+    return _again(a.low, a.last_scroll, a.now)
+
+
+_ONE = (_quick, _search, _visit_said, _open, _scroll_es, _scroll, _tab, _zoom, _press, _click, _repeat)
+_AND = re.compile(r"\s+(?:and|y)\s+", re.I)
+
+
+def _one(s: str, last_scroll, now, app, menu) -> Intent | None:
+    s = quick.english(s)
+    verb, _, rest = s.partition(" ")
+    verb, rest = verb.lower(), rest.strip()
+    if verb == "type" and rest:
+        return _typed(rest)
+    s = s.strip("\u00bf\u00a1 ").rstrip(" ?,.!")
+    a = _Said(s, fold(s).lower(), verb, rest.rstrip(" ?,.!"), last_scroll, now, app, menu)
+    return next((i for f in _ONE if (i := f(a))), None)
+
+
+def _both(s: str, last_scroll, now, app, menu) -> Intent | None:
+    """Two quick commands joined by "and" or "y", run in order; a typed text keeps its "and"."""
+    split = _AND.search(s)
+    if not split or quick.english(s).lower().startswith("type "):
+        return None
+    first = _one(s[: split.start()], last_scroll, now, app, menu)
+    if first is None or first.kind in ("type", "repeat"):
+        return None
+    after = first.text if first.kind == "open" and "://" not in first.text else app  # the second is judged where the first lands
+    second = _one(s[split.end() :], last_scroll, now, after, menu if after == app else ())
+    return Intent("seq", parts=(first, second)) if second is not None and second.kind not in ("type", "repeat") else None
+
+
+def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: float | None = None,
+          app: str | None = None, menu: Sequence[dict] = ()) -> Intent | None:
     """The instant command `text` asks for, or None (send it to the model).
 
     `last_scroll` is (time, dx, dy) of the last scroll that ran in this
     session; "again" and "a little more" match only within 15 s of it.
+    `app` is the front app and `menu` its shortcuts: some commands (close tab,
+    reload) run only where their keys mean that, so they need `app`.
     """
     if not isinstance(text, str) or "\n" in text.strip() or len(text) > MAX_TYPE_CHARS + 16:
         return None
     s = _clean(text)
-    if not s:
-        return None
-    low = s.lower()
-    verb, _, rest = s.partition(" ")
-    verb = verb.lower()
-    rest = rest.strip()
-
-    if verb == "type" and rest:
-        q = _quoted(rest)
-        if q is not None:
-            body = q
-        else:
-            # Unquoted: literal text only when it does not read like a task
-            # ("type a reply to Anna" goes to the model; quote it to type it).
-            body = rest
-            if _ARTICLE.match(body) or _TASKY.search(body) or _LINE_BREAK.search(body) or _NOISE.search(body):
-                return None
-            body = _SPOKEN_MARK.sub(lambda m: _MARKS[m[1].lower()], body)
-        if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
-            return None
-        return Intent("type", text=body)
-
-    if intent := _visit(s):
-        return intent
-
-    if verb == "open" and rest:
-        name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
-        name = re.sub(r"\s+(app|application)$", "", name, flags=re.I).strip()
-        name = re.sub(r"\s+folder$", "", name, flags=re.I).strip()
-        if name.lower() in SITES:
-            return Intent("open", text=SITES[name.lower()])
-        if (
-            not name
-            or len(name) > MAX_OPEN_CHARS
-            or len(name.split()) > 4
-            or not _OPEN_NAME.match(name)
-            or _ARTICLE.match(name)
-            or _TASKY.search(name)
-            or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
-            or not apps.opens(name)
-        ):
-            return None
-        return Intent("open", text=name)
-
-    m = _SCROLL.match(low)
-    if m:
-        sign = 1 if m.group(1) == "down" else -1
-        notches = DEFAULT_NOTCHES
-        if m.group(2):
-            notches = int(m.group(2))
-            if not 1 <= notches <= MAX_NOTCHES:
-                return None
-        elif m.group(3):
-            word = m.group(3)
-            notches = 8 if "lot" in word else DEFAULT_NOTCHES if word == "more" else 1
-        return Intent("scroll", dy=sign * notches * NOTCH_PX)
-
-    m = _TAB.match(low)
-    if m:
-        keys = ("control", "tab") if m.group(1) == "next" else ("control", "shift", "tab")
-        return Intent("press", keys=keys)
-
-    m = _ZOOM.match(low)
-    if m:
-        return Intent("press", keys=("cmd", "=") if m.group(1) == "in" else ("cmd", "-"))
-
-    if verb == "press" and rest:
-        chord = re.sub(r"^(the\s+)", "", rest, flags=re.I)
-        chord = re.sub(r"\s+(key|keys)$", "", chord, flags=re.I).strip()
-        words = chord.replace("+", " ").split()
-        if not words or len(words) > 5:
-            return None
-        keys = parse_combo("+".join(words))
-        if keys is None:
-            return None
-        return Intent("press", keys=tuple(keys))
-
-    m = _CLICK.match(low)
-    if m:
-        word = m.group(1).replace("-", "").replace(" ", "")
-        if word == "doubleclick":
-            return Intent("click", count=2)
-        if word == "rightclick":
-            return Intent("click", button="right")
-        return Intent("click")
-
-    return _again(low, last_scroll, now)
+    return (_one(s, last_scroll, now, app, menu) or _both(s, last_scroll, now, app, menu)) if s else None
 
 
 def keeps(text: str) -> bool:
@@ -285,6 +375,8 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         pointer = None
     x, y = pointer if pointer is not None else (width // 2, height // 2)
     k = intent.kind
+    if k == "seq":
+        return [line for part in intent.parts for line in plan(part, width, height, pointer)]
     if k == "scroll":
         return [f"scroll {x} {y} {intent.dx} {intent.dy}"]
     if k == "repeat":
@@ -296,13 +388,17 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     if k == "open":
         return ["open " + quote(t) for t in (intent.text, intent.then) if t]
     if k == "click":
-        if pointer is None:
-            raise InstantError("Point at what to click, then hold the talk keys and say “click”: "
-                               "the pointer is not over the screen Freefall sees.")
-        if intent.count == 2:
-            return [f"double {x} {y}"]
-        return [f"click {x} {y}" + (" right" if intent.button == "right" else "")]
+        return [_click_line(intent, pointer, x, y)]
     raise InstantError(f"unknown instant command {k!r}")
+
+
+def _click_line(intent: Intent, pointer, x: int, y: int) -> str:
+    if pointer is None:
+        raise InstantError("Point at what to click, then hold the talk keys and say “click”: "
+                           "the pointer is not over the screen Freefall sees.")
+    if intent.count == 2:
+        return f"double {x} {y}"
+    return f"click {x} {y}" + (" right" if intent.button == "right" else "")
 
 
 def pointer_in_frame(gx: float, gy: float, frame, displays: dict) -> tuple[int, int] | None:

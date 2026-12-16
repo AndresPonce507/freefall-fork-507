@@ -152,7 +152,7 @@ class Ears:
                 timer.cancel()
             if h.pump:
                 h.pump.cancel()
-            for old in [t for t in self.finals if not t.done() and self.said_no != uid and not listen.fragment(self.s, h.t0, self.ran_at, text)]:  # a new request replaces the one before it; a No lets the one that asked go on
+            for old in [t for t in self.finals if not t.done() and self.said_no != uid and not listen.aside(self.s, h.t0, self.ran_at, text)]:  # a new request replaces the one before it; a No lets the one that asked go on
                 old.cancel()
                 await asyncio.gather(old, return_exceptions=True)
             self._spawn(self.finals, self._final, h, text, asked)
@@ -208,7 +208,7 @@ class Ears:
 
     def _head_start(self, h: Heard, text: str) -> None:
         """Claude starts on the words, unless the Mac can do all of them itself."""
-        if kind(text) or listen.cut_off(text) or listen.fragment(self.s, h.t0, self.ran_at, text):  # answered on the Mac, or not said yet, or only where or how
+        if kind(text) or listen.cut_off(text) or listen.fragment(self.s, h.t0, self.ran_at, text) or listen.not_a_request(text):  # answered on the Mac, or not said yet, or only where or how, or a stop or noise
             return
         parts = reflex.clauses(text)
         rest = parts if h.turned or not h.k else parts[h.k :]
@@ -339,7 +339,7 @@ class Ears:
     async def _final(self, h: Heard, text: str, asked=()) -> None:
         try:
             async with self.lock:  # a step he started early finishes first
-                held = None if self._swallow(h, text) else await self._decide(h, text, asked)
+                held = None if self._swallow(h, text) or self._noise(h, text, asked) else await self._decide(h, text, asked)
             if held:  # not finished: his rest may come
                 await asyncio.sleep(JOIN_S)
                 if self.h is h:
@@ -352,8 +352,8 @@ class Ears:
 
     async def _decide(self, h: Heard, text: str, asked=()) -> Request | None:
         s, waiting, said = self.s, self._waiting(h.uid), stop_words(text)
-        if said in STOP and not (waiting and said in NO_WORDS):
-            return await s.stop()
+        if said in STOP:
+            return await self._stopped(said, waiting)
         if waiting and (text := self._answer(text)) is None:
             return None  # the question waits for his click: other words never take it away
         parts = reflex.clauses(text)
@@ -377,6 +377,19 @@ class Ears:
             return None
         await self._claude(h, text, parts, asked, earlier)
         return None
+
+    async def _stopped(self, said: str, waiting: bool) -> None:
+        if waiting and said in NO_WORDS:
+            self._no()  # alone, a don't word only answers the question No
+        elif listen.running(self.s):  # with nothing to stop it is nothing
+            await self.s.stop()
+
+    def _noise(self, h: Heard, text: str, asked) -> bool:
+        """Noise is nothing: Claude is not asked and the task that runs goes on. Only a yes to Claude's own question is more."""
+        if not listen.noise(text):
+            return False
+        earlier = None if asked else self._join(h, reflex.clauses(text), self._waiting(h.uid))
+        return not (earlier and earlier.status == "asked")
 
     def _swallow(self, h: Heard, text: str) -> bool:
         """Only where or how, for the instant command before: nothing to run, Claude is not asked, and a next fragment still belongs to it."""
@@ -417,7 +430,7 @@ class Ears:
         s, r = self.s, self.s.claude_ask
         if r is None or h.ran_lines or (s.status == WAITING and not answered):
             return None
-        earlier = joins.joined(r, " ".join(parts), h.t0, self._busy(), JOIN_S)
+        earlier = joins.joined(r, " ".join(parts), h.t0, self._busy(), listen.window(parts, JOIN_S))
         return None if earlier is None or self._alone(parts) else earlier
 
     def _alone(self, parts: list[str]) -> bool:

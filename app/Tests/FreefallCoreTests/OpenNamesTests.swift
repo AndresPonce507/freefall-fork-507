@@ -9,7 +9,8 @@ import Testing
                           "WhatsApp.app", "OneNote.app", "Adobe", "Notes.txt"],
         "/Applications/Adobe": ["Adobe Photoshop 2026.app"],
         "/Homes/me/Applications": ["Herdr.app"],
-        "/System/Applications": ["System Settings.app", "Notes.app", "Passwords.app", "Messages.app"],
+        "/System/Applications": ["System Settings.app", "Notes.app", "Passwords.app", "Messages.app", "Mail.app"],
+        "/System/Library/CoreServices": ["Finder.app"],
         "/System/Applications/Utilities": ["Terminal.app", "Keychain Access.app", "Script Editor.app"],
     ]
 
@@ -28,6 +29,8 @@ import Testing
         #expect(resolve("The Chrome app") == "Google Chrome")
         #expect(resolve("google-chrome") == "Google Chrome")
         #expect(resolve("Chrome\u{200B}") == "Google Chrome")
+        #expect(resolve("correo") == "Mail" && resolve("finder") == "Finder")  // the Spanish name; Finder lives in CoreServices
+        #expect(resolve("chrome desktop app") == "Google Chrome")
     }
 
     @Test func tiesFindNoneAndExactWins() {

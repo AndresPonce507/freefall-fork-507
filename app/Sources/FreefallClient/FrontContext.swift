@@ -71,13 +71,13 @@ final class FrontContext {
     /// Least time between two reads.
     var gap = 0.15
     /// The pause before each read after one that found nothing, growing with the empty reads in a row; the last holds on.
-    static let emptyPauses = [0.3, 0.6, 1.2, 2.0]
+    static let emptyPauses = [0.2, 0.4, 0.8, 1.0]
     /// How many times in a row an empty read is read again by itself; a changing screen still reads, one pause apart.
     static let retryLimit = 10
     var watchesWorkspace = true
     var systemFront: () -> App? = { App(Apps.frontmost) }
     var readMenu: (App) -> [MenuCommand] = { MenuCommands.read(of: $0.running) }
-    var readTable: (App, Mapping) -> (entries: [ElementEntry<AXNode>], truncated: Bool) = { ElementReader.table(of: $0.running, mapping: $1) }
+    var readTable: (App, Mapping) -> (entries: [ElementEntry<AXNode>], truncated: Bool, nothing: NothingListed?) = { ElementReader.read(of: $0.running, mapping: $1) }
     var readTitle: (App) -> String? = { ElementReader.windowTitle(of: $0.running) }
     lazy var emit: (String, any Encodable) -> Void = { [weak self] type, payload in
         guard let s = self?.session else { return }
@@ -273,7 +273,7 @@ final class FrontContext {
                 lastTook = lastEnd - started
                 if generation == token, shouldRead, !wholeScreen || currentApp() == now {
                     emptyReads = found.entries.isEmpty ? emptyReads + 1 : 0
-                    publishTable(seq: p.seq, mapping: p.mapping, entries: found.entries, truncated: found.truncated, app: tag, title: title)
+                    publishTable(seq: p.seq, mapping: p.mapping, entries: found.entries, truncated: found.truncated, app: tag, title: title, nothing: found.nothing)
                     readAgainIfEmpty(p)
                 }
                 drain()
@@ -325,7 +325,8 @@ final class FrontContext {
 
     // MARK: tables
 
-    func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool, app: App? = nil, title: String? = nil) {
+    func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool, app: App? = nil, title: String? = nil,
+                      nothing: NothingListed? = nil) {
         var fresh = true
         defer { wordsDue(WordsAsk(entries: entries, mapping: mapping, app: app), fresh: fresh) }
         let size = [mapping.shotW, mapping.shotH]
@@ -338,7 +339,8 @@ final class FrontContext {
         let id = tables.add(entries)
         lastTable = (id, app?.pid, entries, size)
         emit(EventType.axElements, AXElements(table: id, frameSeq: seq, frame: size, elements: entries.map(\.info),
-                                              truncated: truncated ? true : nil, app: app?.name, bundle: app?.bundle, title: title.map(ElementReader.oneLine)))
+                                              truncated: truncated ? true : nil, app: app?.name, bundle: app?.bundle, title: title.map(ElementReader.oneLine),
+                                              nothingListed: entries.isEmpty ? nothing : nil))
     }
 
     /// The element `press #n` means, or nil when its table is gone or, on the whole screen, its app is no longer the one in front.

@@ -358,7 +358,8 @@ class Watcher:
             self.truth.said(self.asked, rec["t"])
         if not elements and self.app and not self.empty:  # None: no list arrived; 0: an empty one
             self.empty = True
-            self._note("nothing_listed", ("no element list arrived for " if elements is None else "no elements were listed in ") + self.app,
+            counts = f" ({rec['nothing']})" if rec.get("nothing") else ""  # the client's counts, no titles or page text
+            self._note("nothing_listed", ("no element list arrived for " if elements is None else "no elements were listed in ") + self.app + counts,
                        rec, elements=elements)
 
     def _turn_done(self, rec: dict[str, Any]) -> None:

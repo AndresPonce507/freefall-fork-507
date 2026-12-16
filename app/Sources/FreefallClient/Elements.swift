@@ -44,12 +44,20 @@ public enum ElementReader {
     public static func table(of app: NSRunningApplication?, mapping: Mapping?, limit: Int = ElementOrdering.defaultLimit)
         -> (entries: [ElementEntry<AXNode>], truncated: Bool)
     {
-        let (_, found, cut, focused) = AXSearch.collect(of: app, mapping: mapping, limit: 4000, maxNodes: 4000, enoughMain: enoughMain)
+        let t = read(of: app, mapping: mapping, limit: limit)
+        return (t.entries, t.truncated)
+    }
+
+    /// `table`, and with it the counts of an empty walk (nil when something was listed), for the list that is sent.
+    static func read(of app: NSRunningApplication?, mapping: Mapping?, limit: Int = ElementOrdering.defaultLimit)
+        -> (entries: [ElementEntry<AXNode>], truncated: Bool, nothing: NothingListed?)
+    {
+        let (_, found, cut, focused, nothing) = AXSearch.collect(of: app, mapping: mapping, limit: 4000, maxNodes: 4000, enoughMain: enoughMain)
         let listed = found.map {
             ElementEntry(info: $0.info, actionable: actionable.contains($0.info.role), snapshot: $0.snapshot, ref: $0.node, inMain: $0.inMain)
         }
         let entries = focused.map { f in ElementOrdering.marking(listed) { CFEqual($0.element, f) } } ?? listed
         let (numbered, over) = ElementOrdering.numbered(entries, limit: limit)
-        return (numbered, over || cut)
+        return (numbered, over || cut, nothing)
     }
 }

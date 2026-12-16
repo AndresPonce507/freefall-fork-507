@@ -34,7 +34,7 @@ import Testing
         s.front.gap = 0
         s.front.systemFront = { Self.mail }
         s.front.readMenu = { _ in [] }
-        s.front.readTable = { _, _ in (entries, false) }
+        s.front.readTable = { _, _ in (entries, false, nil) }
         s.front.emit = { _, payload in if let t = payload as? AXElements { mac.sent.append(t) } }
         s.front.takePicture = { done in
             mac.pictures += 1

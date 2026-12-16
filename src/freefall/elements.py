@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import re
 import time
 import unicodedata
 from dataclasses import dataclass, field
@@ -37,6 +38,9 @@ ACTIONABLE = {
 }
 TEXT_ROLES = frozenset({"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"})
 EDITABLE = TEXT_ROLES | {"AXSecureTextField"}
+MENU_ROLES = frozenset({"AXMenuItem", "AXMenuBarItem", "AXMenuButton"})
+WINDOW_BUTTON = re.compile(r"(?:close|minimi[sz]e|zoom|full[ -]?screen|cerrar|minimizar|ampliar|pantalla completa)(?: button| botón)?")
+WHY_COUNTS = ("windows", "roots", "read", "off_display", "covered", "unnamed")  # what the client counts when it lists nothing
 
 
 def _clean_text(v: Any) -> str | None:
@@ -95,6 +99,7 @@ class ElementTable:
     elements: dict[int, dict]
     truncated: bool = False
     title: str = ""  # the front window's title, which the client sends with the list
+    nothing: str = ""  # counts the client sends with an empty list, saying where the page went missing
     t: float = field(default_factory=time.monotonic)
 
     def get(self, n: int) -> dict | None:
@@ -145,6 +150,22 @@ class ElementTable:
         return "; ".join(parts)
 
 
+def _nothing(v: Any) -> str:
+    """The client's counts for an empty list as one line; "" unless every one is a plain number (no text gets through)."""
+    if not isinstance(v, dict):
+        return ""
+    counts, secs = [v.get(k) for k in WHY_COUNTS], v.get("seconds")
+    if not all(type(c) is int and 0 <= c < 10**6 for c in counts) or type(secs) not in (int, float) or not 0 <= secs < 3600:
+        return ""
+    return " ".join(f"{k}={c}" for k, c in zip(WHY_COUNTS, counts)) + f" seconds={secs:.2f}"
+
+
+def useful(t: ElementTable | None) -> int:
+    """How many elements of a list say something about the page: not the menu bar's, not a window's own buttons."""
+    return 0 if t is None else sum(
+        1 for e in t.elements.values() if e["role"] not in MENU_ROLES and not WINDOW_BUTTON.fullmatch((element_name(e) or "").lower()))
+
+
 def _add_element(out: dict[int, dict], e: Any, w: int, h: int) -> None:
     """Check one element of the payload; add it to `out` when its centre is on the w x h frame."""
     if not isinstance(e, dict):
@@ -193,7 +214,8 @@ def parse_table(data: dict) -> ElementTable:
             break
     capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
     title = data.get("title") if isinstance(data.get("title"), str) else ""
-    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped, title=title[:200])
+    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped, title=title[:200],
+                        nothing=_nothing(data.get("nothing_listed")))
 
 
 class ElementStore:
@@ -205,6 +227,7 @@ class ElementStore:
         self._changed = asyncio.Event()  # frame updates, including unchanged tables
         self._replaced = asyncio.Event()  # Live lookups wait for new contents only
         self.received = 0
+        self.dry: set[str] = set()  # apps whose list stayed empty through a whole page wait: not waited for again
 
     def put(self, table: ElementTable) -> None:
         self.latest = table
