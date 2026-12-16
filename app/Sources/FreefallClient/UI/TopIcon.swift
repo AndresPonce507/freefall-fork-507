@@ -22,7 +22,7 @@ extension TopScreen {
 struct TopSpot: Equatable {
     var display: CGDirectDisplayID
     var y: CGFloat
-    static let gap: CGFloat = 6
+    static let gap: CGFloat = 46  // clear of a browser's tabs and a window's title bar, so none of their buttons is under it
 }
 
 extension BuddyModel {
