@@ -24,6 +24,7 @@ from ..providers import get_provider
 from ..recipes import Recipes
 from ..tasks import TaskStore
 from ..elements import ElementStore
+from ..issues_clean import shown_title
 from ..types import Frame
 from . import ears, handlers, keep, listen, selected
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
@@ -286,12 +287,8 @@ class Session:
     def describe(self, t):
         if t is None:
             raise ValueError("unknown task")
-        return dict(
-            task_id=t.id,
-            title=t.title,
-            state="stopped" if t.id in self.stopped else t.status,
-            notes=self.tasks.notes(t.id),
-        )
+        state = "stopped" if t.id in self.stopped else t.status
+        return dict(task_id=t.id, title=shown_title(t.title), state=state, notes=self.tasks.notes(t.id))  # the app keeps a history file: no secret in a title
 
     async def publish_tasks(self):
         for t in self.tasks.list():

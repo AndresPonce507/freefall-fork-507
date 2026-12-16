@@ -11,3 +11,12 @@ import Testing
     #expect(HistoryView.detailTask(from: [unrelated], matching: "notes", selection: unrelated.id) == nil)
     #expect(HistoryView.detailTask(from: [unrelated, matching], matching: "", selection: unrelated.id)?.id == unrelated.id)
 }
+
+@Test func historyFileIsOwnerOnlyWhateverModeAnOlderVersionGaveIt() throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("history-\(UUID().uuidString).json")
+    try Data("[]".utf8).write(to: file)
+    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+    defer { try? FileManager.default.removeItem(at: file) }
+    HistoryStore.keepPrivate(file)
+    #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600)
+}

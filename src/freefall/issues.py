@@ -39,6 +39,7 @@ from .issues_clean import (
     clean_row,
     request_kind,
     scrub,
+    secret_words,
     typed_in,
 )
 from .overheard import said_not_for_me
@@ -66,6 +67,14 @@ _tidy_thread: threading.Thread | None = None  # the lists whose old rows this pr
 _typed_at = -1e9  # when any session last typed, or was asked to (monotonic): the Mac has one screen, whichever session fails
 _secret = False  # a secret was given or typed since the brain started: it can stay on his screen for good, so no picture is kept from then on
 _pool = ThreadPoolExecutor(1, thread_name_prefix="issue-screen")  # one writer, so the event loop never waits on a disk
+
+
+def refuses(path: str | Path) -> bool:
+    """The list is not a plain file here (a folder, a link, a pipe): one lstat says so, before any write, picture or thread is tried."""
+    try:
+        return not stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 def default_path() -> Path:
@@ -173,6 +182,8 @@ def _rows(raw: bytes) -> list[dict[str, Any]]:
 def write(path: str | Path, entry: dict[str, Any]) -> None:
     """Append one line in one write, cleaned (issues_clean.py): no channel can forget it. A torn last line is closed first; a big file becomes issues.old.jsonl."""
     path = Path(path)
+    if refuses(path):
+        return
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     _trim(path)
     _tidy(path)
@@ -235,6 +246,8 @@ def record(path: str | Path, kind: str, why: str, *, app: str = "", asked: str =
            t: float | None = None, jpeg: bytes | None = None, before: bytes | None = None, sent: list[Any] | None = None,
            took: float | None = None) -> None:
     """Add one problem to the list; a repeat inside REPEAT_S is dropped. Its caller (Watcher.observe) swallows every error."""
+    if refuses(path):
+        return
     row = clean_row({"kind": kind, "why": why[:PRE], "asked": asked[:PRE], "app": app[:PRE]})  # cleaned before the cut, so half of a secret cannot stay
     why, asked, app = row["why"], row["asked"], row["app"]
     key, now = (str(path), fingerprint(kind, app, why)), time.monotonic()
@@ -290,6 +303,8 @@ class Watcher:
 
     def __init__(self, path: str | Path, run: str, screen: Callable[[], Frame | None] | None = None) -> None:
         self.path, self.run, self.screen, self.lock = Path(path), run, screen, threading.Lock()  # screen: the newest frame, if any
+        if not build.cache_info().currsize:
+            threading.Thread(target=build, daemon=True).start()  # the first failure would wait for git on the event loop
         self.asked = self.app = self.up = ""  # up: the app the client says is in front now
         self.no_shot = False  # this request involved typing: no picture of his screen
         self.prev: tuple[str, float] = ("", -1e9)  # the last request, and when it ended
@@ -383,7 +398,7 @@ class Watcher:
         self.turn_t, self.stale = rec["t"], False  # the next turn repairs a stale click
         said = ctx.split("\n", 1)[0].partition(": ")[2]
         if mark := request_kind(said):
-            self._typing(secret=mark == GAVE)  # he gives a secret or dictates text: nothing of the request is kept, nor (for a secret, from now on) a picture
+            self._typing(*(secret_words(said) if mark == GAVE else ()), secret=mark == GAVE)  # he gives a secret or dictates text: nothing of the request is kept, nor (for a secret, from now on) a picture
         elif NUMBERS.search(said):
             self._hush()  # a number: no picture, though nothing was typed yet
         self.asked = "" if self.typing else NUMBERS.sub("…", redact(said))[:ASKED]

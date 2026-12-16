@@ -17,6 +17,7 @@ from ..act.keys import parse_combo
 from ..commands import Command
 from ..elements import ACTIONABLE, EDITABLE, ElementTable
 from .addresses import plain_address
+from .titles import is_content, is_headline, page_holds, told_to_act
 from .words import (
     AMBIG,
     ASKS,
@@ -37,10 +38,8 @@ from .words import (
     everyday,
     first_word,
     held,
-    is_content,
-    is_headline,
+    lookalike,
     norm,
-    page_holds,
     session_out,
     short,
     words_of,
@@ -106,10 +105,6 @@ def _labels(el: dict) -> list[str]:
     return _strings(el, LABELS if el.get("role") in EDITABLE else (*LABELS, "value"))
 
 
-def _lookalike(names: list[str]) -> bool:
-    return any(c.isalpha() and not c.isascii() for n in names for c in norm(n))
-
-
 OCR_SWAPS = (str.maketrans("01|358", "ollesb"), str.maketrans("01|358", "oiiesb"))  # what the fast reader mixes up
 
 
@@ -135,7 +130,7 @@ def _by_words(el: dict, labels: list[str], ids: list[str]) -> Verdict | None:
     words = words_of(read(labels + ids))
     if words & RISKY or {first_word(n) for n in labels} & IMPERATIVES or any(CURRENCY.search(n) and short(n) for n in labels) or (words & CANCELS and words & CANCELLED) or "empty" in words and words & BINS:
         return _ask("its name says it could send, pay, delete or confirm", auto(labels + ids))
-    if words & LOGOUTS or session_out(labels + ids) or el.get("role") == "AXMenuItem" and words & ENDS:
+    if words & LOGOUTS or session_out(labels + ids) or el.get("role") == "AXMenuItem" and words & ENDS or told_to_act(labels):
         return _ask("it logs out, restarts, shuts down or empties the trash")
     if words & REVEALS and held(words, SHOWN):
         return _ask("it shows, copies or exports a password, key or token")
@@ -146,7 +141,7 @@ def _judge(el: dict, named: bool = True) -> Verdict | None:
     if named and not _labels(el):
         return _ask("it has no name, so it cannot be told what it does")
     labels, ids = _readable(el), _strings(el, ("id",))
-    if _lookalike(labels + ids):
+    if lookalike(labels + ids):
         return _ask("its name has letters the guard cannot read, so it may not say what it does")
     return _by_words(el, labels, ids)
 
@@ -267,7 +262,7 @@ def _is_search(el: dict, app: str | None = None) -> bool:
     else:
         hit = words_of(names) & SEARCH_WORDS or any(QUERY.fullmatch(norm(n)) for n in names)
         named = el.get("role") == "AXSearchField" or (el.get("role") in SEARCH_ROLES and hit)
-    return bool(named) and not words_of(every) & NOT_SEARCH and not _lookalike(every)  # "sеnd" with a Cyrillic е is not told apart
+    return bool(named) and not words_of(every) & NOT_SEARCH and not lookalike(every)  # "sеnd" with a Cyrillic е is not told apart
 
 
 def _on_element(cmd: Command, app, table, after) -> Verdict:
@@ -344,7 +339,7 @@ def typing_verdict(cmd: Command, *, app: str | None, table: ElementTable | None,
     fields = [cmd.args["element"]] if cmd.verb == "el_type" and cmd.args.get("element") else _current(after, table)
     if any(f and _secret(f) for f in fields):
         return Verdict("deny", "it is a secret field: he types those himself", backend="offline")
-    if _lookalike([n for f in fields if f for n in _strings(f, (*LABELS, "id"))]):
+    if lookalike([n for f in fields if f for n in _strings(f, (*LABELS, "id"))]):
         return _ask("the field's name has letters the guard cannot read, so it may be a secret field")
     if UNKNOWN in fields and table is not None and any(_secret(e) for e in table.elements.values() if e.get("role") in EDITABLE):
         return _ask("Tab may have moved into a secret field")

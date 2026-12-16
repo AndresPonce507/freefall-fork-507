@@ -386,7 +386,7 @@ def test_sdk_tools(tmp_path):
                 .content[0]
                 .text
             )
-            assert '"command": "type \\"sudo test\\""' in s.telemetry.path.read_text()  # a run with no model logs its steps too
+            assert '"command": "type \\"\\u2026\\" (9 characters)"' in s.telemetry.path.read_text()  # a run with no model logs its steps too, not what it types
             assert (await c.call_tool("freefall_act", {"lines": ["click 500 500"]})).isError
             result = await c.call_tool("freefall_run_task", {"text": "hello"})
             key = json.loads(result.content[0].text)["task_id"]

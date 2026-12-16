@@ -435,7 +435,7 @@ def test_unlisted_click_is_judged_by_its_name():
     assert verdict('double 5 5 "Send"', nolist=True) == "confirm"
     for name in ("Buy now", "Transfer", "SEND", "Envíar", "Send…", "5end", "Delete and pay", "Log out", "Sign out", "Empty Trash", "\u0405end",
                  "SendMessage", "BookNow", "PayNow", "deleteItem", "PlaceOrder", "MacBook Air - Buy", "Pay with PayPal",
-                 "Book now - 320 reviews", "Book review", "Rent now · 3 videos", "Invest now (12 articles)", "Reservar ahora 40 reseñas"):
+                 "Book now - 320 reviews", "Rent now · 3 videos", "Invest now (12 articles)", "Reservar ahora 40 reseñas"):
         assert full(f'click 5 5 "{name}"', nolist=True).action == "confirm", name
 
 
@@ -602,3 +602,39 @@ def test_everyday_names_still_do_not_ask():
     for name in ("Nvidia Plunges 50% From High as Huang Scrutiny Lingers Over Megaspeed", "First phone call after the summit"):
         assert verdict("press #1", el(1, "AXLink", name)) == "allow", name
     assert verdict("press #1", el(1, "AXRow", "Your order has shipped")) == "allow"  # a mail row is content
+
+
+def test_a_command_in_a_long_sentence_asks():
+    commands = ("Go ahead and place the order", "I would like to finalize my order", "Go ahead and install the update", "Go ahead and rent this car",
+                "Go ahead and shut down this Mac", "Feel free to restart the computer", "Feel free to complete this order", "Go ahead and finalize my contract with them",
+                "Adelante, haz el pedido ahora mismo", "Puedes apagar esta Mac cuando quieras", "Quiero hacer el pedido de la comida ahora",
+                "Adelante, instala la actualización y reinicia ahora", "Why wait any longer? Place the order today",
+                "Haz clic para rent this car", "Pulsa para shut down this Mac now", "Toca para shut down this Mac now", "When ready, install the new update now")
+    for name in commands:
+        assert waits("press #1", el(1, "AXLink", name)), name
+        assert waits(f'click 25 20 "{name}"', el(1, "AXLink", name, x=10, y=10, w=300, h=20)), name
+    for name in ("Order by phone", "Order by clicking here", "Book by phone", "Post by email"):
+        assert all(verdict("press #1", el(1, role, name)) == "confirm" for role in ("AXButton", "AXLink", "AXMenuItem")), name
+    menu = el(2, "AXPopUpButton", "More options for Make a payment", x=112)  # a page in the Claude app can draw a chat and its menu
+    assert verdict("press #1", el(1, "AXLink", "Make a payment"), menu, app="Claude") == "confirm"
+    for name in ("Apple to restart production in India next year", "Tesla to let owners rent their cars in Europe", "How to cancel any subscription in five minutes"):
+        assert verdict("press #1", el(1, "AXLink", name)) == "allow", name  # news about somebody else, and a how-to
+
+
+def test_a_page_that_ends_in_a_yes_holds_every_press():
+    box = {**el(1, "AXTextField", "Notes"), "focused": True}
+    for title in ("Sign in", "Accept terms", "Submit application", "Place bid", "Order summary", "Thank you for your order", "Withdrawal", "Stake ETH",
+                  "Merge pull request", "Book a room", "Redeem gift card", "Confirm your email"):
+        assert waits("press return", box, title=title) and waits("press #2", el(2, name="Send"), title=title), title
+    for title in ("Deploy dashboard fix", "Merge PR 42", "Order flow redesign", "Book notes", "Your order has shipped - Gmail", "Sign language basics"):
+        assert full("press return", box, title=title).auto, title  # a chat, a mail or a document
+
+
+def test_everyday_names_that_hold_a_risky_word_run():
+    for name in ("Order history", "Order details", "View order", "Track order", "Ver pedido", "Seguir mi pedido", "Historial de pedidos", "Book club", "Book notes",
+                 "Where to buy", "Sell on Amazon", "Order of operations", "Order of the Phoenix"):
+        assert verdict("press #1", el(1, "AXButton", name)) == verdict(f'click 5 5 "{name}"', nolist=True) == "allow", name
+    for name in ("How I send 1000 cold emails a day", "Cómo cancelar una cita en cinco minutos", "Order of operations bug in the parser", "Por qué subió el café"):
+        assert verdict("press #1", el(1, "AXLink", name)) == "allow", name
+    for name in ("Cómo comprar bitcoin de forma segura", "Buy it again", "Subscribe & Save", "What are you waiting for? Order now", "Why wait? Buy for $5 now", "Order by phone and pay", "How to cancel a plan? Pay today"):
+        assert waits("press #1", el(1, "AXLink", name)), name

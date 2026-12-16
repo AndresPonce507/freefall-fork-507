@@ -498,7 +498,7 @@ class Brain(DoneChecks, Pointing, Seeking):
             guide=self.cfg.guide,
             background=self.cfg.background,
         )
-        context = messages[1].content
+        context = messages[1].record or messages[1].content
         self._inspected, self.feedback, self.extra_images = False, [], []
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
@@ -508,7 +508,7 @@ class Brain(DoneChecks, Pointing, Seeking):
                   elements=None if table is None else len(table), nothing=getattr(table, "nothing", None))
 
         def new_parser() -> LineParser:
-            return LineParser(width=frame.width, height=frame.height, space=self.space, elements=table or None)
+            return LineParser(width=frame.width, height=frame.height, space=self.space, elements=None if messages[1].bare else table or None)
 
         parser = new_parser()
         queue = self._answers.queue(frame, table, live=not self.cfg.dry_run)

@@ -71,8 +71,7 @@ def find_claude(config: Any = None, env: dict[str, str] | None = None, home: Pat
 def _env(claude: str, config_dir: str | None = None) -> dict[str, str]:
     """The trimmed environment of `trusted_bin.child_env` (no keys), thinking off, Freefall's own sign-in folder if given."""
     env = trusted_bin.child_env(claude)
-    env["MAX_THINKING_TOKENS"] = "0"
-    env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+    env.update(MAX_THINKING_TOKENS="0", CLAUDE_CODE_DISABLE_THINKING="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")  # only DISABLE_THINKING stops adaptive thinking
     if config_dir:
         env["CLAUDE_CONFIG_DIR"] = config_dir
     return env
@@ -240,7 +239,7 @@ class ClaudeTurn:
     def __init__(self, pool: ClaudePool, spawn: asyncio.Task, text: str, images: Sequence[bytes]):
         content: list[dict] = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                                             "data": base64.b64encode(jpeg).decode()}} for jpeg in images]
-        content.append({"type": "text", "text": text})
+        content.append({"type": "text", "text": text})  # no cache_control of ours: the CLI sets its own, and Claude refuses a mix (400)
         self._line = (json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n").encode()
         self._pool, self._kids, self._tries, self._winner, self._cancelled = pool, [], [], None, False
         self._mark, self._sent = pool._pace.begin(), asyncio.Event()  # `_sent`: the first process has the request

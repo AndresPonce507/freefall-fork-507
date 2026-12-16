@@ -3,10 +3,13 @@
 One file per session under `runs/`. Each line is a JSON object with `t`
 (session seconds), `type` and fields. Frames are not stored, only their
 sizes and timestamps (the problem list keeps a picture of the screen when
-something fails: issues.py). Typed text is stored, so treat runs/ as private.
+something fails: issues.py). Every event is cleaned where it is written (records.py): no keys,
+no typed words, no secrets. Treat runs/ as private all the same.
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import time
@@ -15,6 +18,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+from . import records
 from .clock import SessionClock
 from .issues import Watcher, default_path
 from .types import Frame
@@ -29,6 +33,7 @@ class Telemetry:
         self.path: Path | None = None
         self._fh = None
         self._watch: Watcher | None = None
+        self._clean = records.Cleaner()
         if enabled:
             d = Path(runs_dir)
             # Typed text lands here: a new runs dir and every log are owner-only.
@@ -37,14 +42,21 @@ class Telemetry:
             self.path = d / f"{self.session_id}.jsonl"
             fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
             self._fh = os.fdopen(fd, "a", encoding="utf-8")
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)  # says "in use" to the cleaning of old records (records.py)
+            records.start(d)
             self._watch = Watcher(issues or default_path(), str(self.path), screen)  # the list of what failed (issues.py)
 
     def event(self, type_: str, **fields: Any) -> None:
         if not self._fh:
             return
         rec = {"t": round(self.clock.now(), 4), "type": type_, **fields}
-        self._watch.observe(rec)  # never raises, so the run record is written exactly as before
-        self._fh.write(json.dumps(rec, default=str) + "\n")
+        self._watch.observe(rec)  # never raises; it reads the event as it is, the file gets it cleaned
+        try:
+            kept = self._clean.event(rec)
+        except Exception:  # noqa: BLE001  a cleaning that fails keeps no words at all
+            kept = records.blank(rec)
+        self._fh.write(json.dumps(kept, default=str) + "\n")
         self._fh.flush()
 
     def frame(self, f: Frame) -> None:

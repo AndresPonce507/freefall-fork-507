@@ -45,8 +45,8 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}"), MARK),
     # GitHub, Slack, Stripe and AWS key shapes, with or without a Bearer before them
     (re.compile(r"\b(?:gh[pousr]_|github_pat_|xox[abprs]-|[sr]k_live_|AKIA)[A-Za-z0-9_\-]{8,}"), MARK),
-    # Google API keys
-    (re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}"), MARK),
+    # Google API keys, and Google OAuth access tokens (ya29.)
+    (re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}|\bya29\.[0-9A-Za-z_\-]{8,}"), MARK),
     # JWTs: three base64url segments, the first carrying the {"alg"... header (eyJ...)
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"), MARK),
 ]

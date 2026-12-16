@@ -370,3 +370,22 @@ def test_session_table_json_roundtrip():
     raw = json.loads(json.dumps(payload(dict(FIELD, enabled=True, value="Je"), SEARCH)))
     t = parse_table(raw)
     assert isinstance(t, ElementTable) and t.get(1)["value"] == "Je" and "enabled" not in t.get(1)
+
+
+def test_a_named_turn_lists_names_without_numbers_or_places():
+    from freefall.brain.opening import opening
+
+    frame = Frame(jpeg=b"", width=W, height=H, t=0.0)
+    buttons = [dict(n=n, role="AXButton", title="Reply" if n < 3 else f"Item {n}", x=4, y=8 * n, w=30, h=6) for n in range(1, 11)]
+    screen = table(*buttons, seq=0)
+
+    def ask(words="reply to Ana", **kw):
+        messages, images = opening(words, frame, screen, app="Mail", **kw)
+        return messages[1].content, bool(images)
+
+    context, picture = ask()
+    assert not picture and not re.search(r"#\d|@\d", context) and context.count('button "Reply"\n') == 2  # two Replies: two lines, still told apart by role and value
+    assert all(re.search(rf"#\d+ {line} @\d+,\d+", ask(feedback=['press "Reply" did not run'])[0]) for line in ('button "Reply"', 'button "Item 9"'))  # a repair presses by number
+    for said, bare in (("reply to Ana", True), ("what does this say", False)):  # a number he never saw is a guess: loop.py ties it to nothing
+        assert opening(said, frame, screen, app="Mail")[0][1].bare is bare
+    assert "#1 button" in ask("what does this say")[0] and ask("what does this say")[1]  # a read-out has the picture and the numbers

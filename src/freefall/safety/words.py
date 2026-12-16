@@ -59,7 +59,6 @@ PLAIN = AUTO | frozenset({  # the only other words a name that counts down may h
 FOREVER = frozenset({"forever", "permanently", "permanent", "permanentemente", "definitivamente", "siempre", "account", "cuenta",
                      "all", "everything", "todo", "todos"})  # deleting for good waits, like emptying the trash
 PUSH = frozenset({"now", "ahora"})  # "Book now - 320 reviews": a button with a count, not a headline
-SOFT = frozenset({"continue", "continuar", "yes", "si", "ok", "trade", "swap", "stake", "invest", "rent", "install", "reset"})  # a headline holds these
 CONTENT = frozenset({"watching", "reading", "review", "reviews", "news", "trailer", "video", "videos", "article", "episode",
                      "podcast", "club", "story", "chapter", "viendo", "leyendo", "resena", "noticias", "capitulo"})
 CURRENCY = re.compile(r"[$\u20ac\u00a3\u00a5]")
@@ -95,9 +94,14 @@ IMPERATIVES = frozenset({"compra", "paga", "pide", "comparte", "vende", "dona", 
                          "firma", "instala", "invita", "publica", "mejora", "retira", "deposita", "reembolsa", "alquila"})  # a Spanish command at the start of a name; elsewhere a news verb
 LEAD_IN = frozenset({"and", "to", "then", "please", "or", "can", "will", "let", "us", "you", "we", "just", "so", "now"})  # a word after these is a command
 # Everyday names that hold one, run only as the whole name.
-EVERYDAY = frozenset({"order by", "order by date", "sort order", "find and replace", "call of duty", "order of the phoenix", "post malone", "posts", "calls", "orders", "on call", "end call"})
+EVERYDAY = frozenset({"order by", "order by date", "sort order", "find and replace", "call of duty", "order of the phoenix", "post malone", "posts", "calls", "orders", "on call", "end call",
+                      "order history", "order details", "order status", "view order", "track order", "ver pedido", "seguir mi pedido", "historial de pedidos", "book club", "book review",
+                      "book notes", "where to buy", "sell on amazon"})
+THINGS_OF = frozenset({"order", "call", "post", "book", "trust", "claim", "exchange"})  # "Order of operations": a thing, not a step; "Order by phone" is one
 ASKS_YOU = frozenset({"click", "tap", "press", "here", "your", "you", "tu", "su", "aqui"})  # a name that talks to him is a command, not a title
-TITLE_OK = (SOFT - {"trade", "swap", "stake", "invest"}) | {"shutdown", "restart", "reiniciar", "apagar"}  # words a headline holds without being a step
+TITLE_OK = frozenset({"yes", "si", "ok"})  # words a headline holds without being a step
+# Steps when said to him ("Go ahead and restart"); a headline about somebody else may hold them ("Apple to restart production").
+ACTS = frozenset({"continue", "continuar", "install", "instala", "instale", "reset", "rent", "alquila", "alquile", "shutdown", "shut", "restart", "reiniciar", "reinicia", "reinicie", "apagar", "apaga", "apague"})
 SEARCHY = frozenset({"search", "find", "buscar", "busqueda"})  # a form's address or URL field is not a search box
 ASKS = frozenset({"ask", "assistant", "chatgpt", "gemini", "claude", "copilot"})  # "Search or ask ...": an AI chat box
 # Brand names that hold a risky word inside a capital-letter compound: kept whole, not split into "Mac" + "Book".
@@ -152,48 +156,17 @@ def session_out(names: list[str]) -> bool:
 
 
 def everyday(name: str) -> bool:
-    return " ".join(re.findall(r"[a-z0-9]+", norm(name))) in EVERYDAY
+    tokens = re.findall(r"[a-z0-9]+", norm(name))
+    of = tokens[:1] and tokens[0] in THINGS_OF and tokens[1:2] == ["of"] and not CURRENCY.search(name)
+    return " ".join(tokens) in EVERYDAY or bool(of and not held(words_of([" ".join(tokens[2:])]), RISKY | HELD))
 
 
-def page_holds(title: str) -> bool:
-    """Money, booking, log-out or trash in a page's title, or a page that ends in a Yes: a click there waits for him."""
-    return held(words_of([title]), PAGE) or confirm_page(title) or session_out([title])
-
-
-def confirm_page(title: str) -> bool:
-    """"Confirm your order", "Approve transaction": a page where one more Yes pays or signs."""
-    words = words_of([title])
-    return bool(words & CONFIRM and words & DEALS)
+def lookalike(names: list[str]) -> bool:
+    return any(c.isalpha() and not c.isascii() for n in names for c in norm(n))
 
 
 def held(words: set[str], kinds: frozenset[str] = HELD) -> bool:
     return bool((words | {w.removesuffix("s") for w in words}) & kinds)
-
-
-def _plain(name: str, things: frozenset[str] = frozenset()) -> bool:
-    """No risky word but one a title often holds (and `things`); no send, delete, forever, "book now" or sum of money."""
-    if any(re.search("[a-z]", w) and not w.isascii() for w in re.findall(r"[^\W\d_]+", norm(name))):
-        return False  # Latin and other letters in one word: "S\u0435nd" only looks like a title
-    risk = words_of([name]) - things
-    push = risk & PUSH and risk & TITLE_OK  # "Book now - 320 reviews"; "Now That's What I Call Music" is a name
-    return not (risk - TITLE_OK) & HELD and not push and not risk & (AUTO | CANCELS | FOREVER) and not CURRENCY.search(name)
-
-
-def is_headline(name: str, things: frozenset[str] = AMBIG) -> bool:
-    """Six words or more, not opening on a risky one, no price, nothing said to him: a title, where an order or a call is a thing."""
-    every = re.findall(r"[a-z0-9]+", norm(name))
-    tokens = [t for t in every if len(t) > 1]
-    starts = set(re.findall(r"[?!:.,;&\u2013\u2014-]\s*([a-z0-9]+)", norm(name))) | set(every[:1])  # "Your order has shipped" is a sentence; "Place your order" is not
-    asked = {w for i, w in enumerate(every) if (i < 2 or every[i - 1] in LEAD_IN) and every[i + 1: i + 2] not in (["of"], ["by"])} | starts  # "Quick order", "and order", "? Book"
-    things = things - asked
-    says = ASKS_YOU & (set(tokens) - starts)
-    return len(tokens) >= 6 and not held({tokens[0]} & (words_of([name]) - things), HELD | IMPERATIVES) and not says and _plain(name, things) and not session_out([name])
-
-
-def is_content(name: str, things: frozenset[str] = frozenset()) -> bool:
-    """A headline or video title: a content word or a long sentence, and no risky word but one a title often holds
-    (`things` only where the click lands on a listed link: at a bare point every word is a step)."""
-    return bool(words_of([name]) & CONTENT) and _plain(name) or is_headline(name, things)
 
 
 def _site(m: re.Match[str]) -> str:

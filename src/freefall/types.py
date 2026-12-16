@@ -11,10 +11,13 @@ from typing import Any, Literal
 
 @dataclass
 class Message:
-    """One chat message. `content` is plain text; images travel separately."""
+    """One chat message. `content` is plain text; images travel separately. `record`: what the run record keeps
+    in its place, when it is not the text as sent (same facts, the shape its readers look for)."""
 
     role: Literal["system", "user", "assistant"]
     content: str
+    record: str = ""
+    bare: bool = False  # its element list has no `#N`: a number in the answer is a guess, and is not tied to an element
 
 
 @dataclass

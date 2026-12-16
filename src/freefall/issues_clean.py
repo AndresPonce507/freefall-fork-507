@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .redact import MARK, configured_secrets, mask
+from .redact import MARK, configured_secrets, mask, redact
 
 GAVE, DICTATED = "he gave a secret", "he dictated text"
 CAPS = {"why": 300, "asked": 200, "app": 200, "note": 300}  # cut after cleaning, so a cut never leaves half a secret
@@ -24,7 +24,17 @@ _SMART = str.maketrans("“”„‘’", "\"\"\"''")
 _WORDS = ("zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty"
           "|forty|fifty|sixty|seventy|eighty|ninety|hundred|cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince"
           "|veinte|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|cien")
-NUMBERS = re.compile(rf"\d{{7,}}|\b\d(?:[ .,-]\d){{6,}}\b|\b\d{{4}}(?:[ ._-]\d{{4}}){{2,}}\b|\b\d{{4}}[ ._-]\d{{6}}[ ._-]\d{{5}}\b|\b\d{{3}}-\d{{3}}-\d{{4}}\b|(?:\b(?:{_WORDS})\b[ ,.-]*){{4,}}", re.IGNORECASE)
+_DIGITS = r"\d{7,}|\b\d(?:[ .,-]\d){6,}\b|\b\d{4}(?:[ ._-]\d{4}){2,}\b|\b\d{4}[ ._-]\d{6}[ ._-]\d{5}\b|\b\d{3}-\d{3}-\d{4}\b"
+NUMBERS = re.compile(rf"{_DIGITS}|(?:\b(?:{_WORDS})\b[ ,.-]*){{4,}}", re.IGNORECASE)
+_DIGITS_ONLY, _TOKEN, _NUMBER_WORDS = re.compile(_DIGITS), re.compile(r"[^\W\d_]+"), frozenset(_WORDS.split("|"))
+
+
+def numbers(text: str) -> str:
+    """Card and long numbers go; the pattern for numbers said in words is slow, so it runs only when the text has four such words at all."""
+    said = sum(map(_NUMBER_WORDS.__contains__, _TOKEN.findall(text.lower()))) >= 4
+    return (NUMBERS if said else _DIGITS_ONLY).sub("…", text)
+
+
 _KEY = r"(?:api|access|private|secret|license|master|recovery|ssh)[ _-]key"
 _TRIGGER = (rf"(?:passwords?|passcode|passphrase|pin|codes?|otp|secrets?|tokens?|cvv|cvc|ssn|{_KEY}|contrase[ñn]as?|claves?|c[oó]digos?|tarjeta|card(?: number)?"
             r"|n[uú]mero de tarjeta)")
@@ -64,10 +74,10 @@ def _command(text: str, at: int) -> bool:
     i = at - 1
     while i >= 0 and text[i] == " ":
         i -= 1
-    return i < 0 or text[i] in "\n(:"
+    return i < 0 or text[i] in "\n(:;"
 
 
-def _line(m: re.Match[str], text: str) -> str:
+def typed_line(m: re.Match[str], text: str) -> str:
     """One `type` line: its quoted strings go; a bare one (the line is a command, not a sentence) goes whole."""
     out, quoted = STRING.subn('"…"', m.group().translate(_SMART))
     rest = m.group(1)
@@ -101,22 +111,43 @@ def _short(m: re.Match[str]) -> str:
     return m.group() if len(inner) <= 40 and len(inner.split()) <= 4 and not MIXED.search(inner) else '"…"'
 
 
-def clean(text: str, *, plain: bool = False, light: bool = False, keys: list[str] | None = None) -> str:
+def clean(text: str, *, plain: bool = False, light: bool = False, keys: list[str] | None = None, typed: bool = True, keep: bool = False) -> str:
     """`text` with every secret taken out. plain: quoted names under 5 words stay (a refusal names its button); light: the list's own fields;
-    keys: the configured key values (else read from the environment now)."""
+    keys: the configured key values (else read from the environment now); typed: False when the caller has already dealt with `type` lines;
+    keep: every quoted name stays (the text of a screen)."""
     text = EMAIL.sub("an email address", mask(ZERO.sub("", text), configured_secrets() if keys is None else keys))
     text = PARAM.sub(r"\1…", DIRECT.sub(r"\1…", text))
     text = SECRET.sub(lambda m: _phrase(m, text), text)
     if light:
         return text
-    text = TYPED.sub(lambda m: _line(m, text), text)
-    text = NUMBERS.sub("…", LONG.sub(MARK, text))
-    return QUOTED.sub(_short if plain else '"…"', text)
+    text = TYPED.sub(lambda m: typed_line(m, text), text) if typed else text
+    text = numbers(LONG.sub(MARK, text))
+    return text if keep else QUOTED.sub(_short if plain else '"…"', text)
 
 
 def request_kind(said: str) -> str:
     """What a request is, if it must not be kept: he gave a secret, or he dictated text. "" for an ordinary one."""
     return GAVE if SECRET.search(said) or GIVEN.search(said) else DICTATED if DICTATE.search(said) else ""
+
+
+def secret_words(said: str) -> set[str]:
+    """The words he gave as the secret in a request: what follows "password is", the word after "password". An echo of them, in any later text, goes too."""
+    found: set[str] = set()
+    for m in SECRET.finditer(said):
+        chunk = re.split(r"[,;]| (?:and|then|y|luego)\b", m["rest"])[0].strip(" .!?")
+        found |= {chunk, *(w for w in chunk.split() if len(w) >= 5)}
+    found |= {m.group().split()[-1] for pattern in (DIRECT, GIVEN) for m in pattern.finditer(said)}
+    return {w[:60] for w in found if len(w) >= 4}
+
+
+def shown_title(title: str) -> str:
+    """A request's title as the app lists it: one that gives a secret loses it, any other stays as he said it, less keys and card numbers."""
+    if request_kind(title) != GAVE:
+        return numbers(redact(title))
+    text = clean(title, plain=True, typed=False, keep=True)
+    for words in sorted(secret_words(title), key=len, reverse=True):
+        text = re.sub(re.escape(words), "…", text, flags=re.IGNORECASE)
+    return text
 
 
 def _code(why: str) -> str:

@@ -111,7 +111,7 @@ class ElementTable:
     def fits(self, width: int, height: int) -> bool:
         return (self.width, self.height) == (width, height)
 
-    def lines(self, space: str = "pixels", limit: int = MAX_ELEMENTS, read: bool = False) -> list[str]:
+    def lines(self, space: str = "pixels", limit: int = MAX_ELEMENTS, read: bool = False, bare: bool = False) -> list[str]:
         """Compact prompt lines: `#2 button "Search" @734,144`.
 
         The point is the element's centre in the coordinate space the model
@@ -120,21 +120,25 @@ class ElementTable:
         READ_TOTAL_CHARS in all, the longest texts first, and a last line counting
         the texts left out; otherwise each text is cut to PROMPT_VALUE_CHARS.
         A cut text ends in `…`.
+        `bare` leaves out the `#N` and the `@x,y`: `button "Search"`, for a turn whose answer names things, never numbers them.
         """
         items = list(self.elements.items())[:limit]
         cap, room = (READ_VALUE_CHARS, READ_TOTAL_CHARS) if read else (PROMPT_VALUE_CHARS, math.inf)
         shown, left = _spend(items, cap, room)
         out = []
         for n, el in items:
-            cx, cy = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
-            if space == "norm1000":
-                cx, cy = round(cx * 1000 / max(1, self.width)), round(cy * 1000 / max(1, self.height))
             name, value = shown[n]
-            line = f"#{n} {element_role(el)}" + _shown(" ", name) + _shown(" = ", value)
+            line = ("" if bare else f"#{n} ") + element_role(el) + _shown(" ", name) + _shown(" = ", value)
             if el.get("enabled") is False:
                 line += " (disabled)"
-            out.append(f"{line} @{cx},{cy}")
+            out.append(line if bare else f"{line} @{self._centre(el, space)}")
         return out + ([f"(texts left out, no room: {left})"] if left else [])
+
+    def _centre(self, el: dict, space: str) -> str:
+        cx, cy = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
+        if space == "norm1000":
+            cx, cy = round(cx * 1000 / max(1, self.width)), round(cy * 1000 / max(1, self.height))
+        return f"{cx},{cy}"
 
     def state_text(self, limit: int = 40) -> str:
         """Names and values for a decision question ("App state ...")."""

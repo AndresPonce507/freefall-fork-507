@@ -15,8 +15,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from freefall.brain.opening import opening
+from freefall.elements import parse_table
 from freefall.providers import claude_cli, claude_plan, trusted_bin
-from freefall.providers.base import ProviderError
+from freefall.providers.base import STABLE_FIRST, ProviderError
+from freefall.types import Frame
 
 JPEG, JPEG2 = b"\xff\xd8jpeg", b"\xff\xd8zoom"
 LOOKALIKE = json.dumps({"type": "system", "subtype": "init", "tools": ["Bash"]})
@@ -124,6 +127,27 @@ def test_only_a_trusted_claude_is_found_and_a_planted_one_never_runs(tmp_path, m
     assert not marker.exists()
 
 
+def test_the_request_claude_gets_has_thinking_off(claude):
+    """On Claude Code 2.1.332 MAX_THINKING_TOKENS=0 leaves `thinking: adaptive` in the request; only this switch removes it."""
+    with_pool(claude, lambda pool: chunks(pool.ask("hello")))
+    env = claude.entries()[0]["env"]
+    assert env["CLAUDE_CODE_DISABLE_THINKING"] == "1" and env["MAX_THINKING_TOKENS"] == "0"
+
+
+def test_two_asks_on_one_screen_share_their_beginning(claude):
+    frame = Frame(jpeg=b"", width=128, height=96, t=0.0)
+    buttons = [{"n": n, "role": "AXButton", "title": "Reply" if n < 3 else f"Item {n}", "x": 4, "y": 8 * n, "w": 30, "h": 6} for n in range(1, 11)]
+    table = parse_table({"table": "t1", "frame_seq": 0, "frame": [128, 96], "elements": buttons})
+    asked = [opening(words, frame, table, app="Mail")[0][1] for words in ("open the mail", "open the mail and reply to Ana")]
+    with_pool(claude, lambda pool: asyncio.gather(*(chunks(pool.ask(m.content)) for m in asked)))
+    first, second = (e["in"]["message"]["content"] for e in claude.entries() if "in" in e)
+    assert [list(b) for b in (*first, *second)] == [["type", "text"]] * 2  # one block each, no cache mark: Claude refuses ours beside the CLI's
+    (stable, rest), (again, other) = (c[0]["text"].split("\n\n", 1) for c in (first, second))
+    assert stable == again and stable.startswith(STABLE_FIRST) and stable.endswith("Front app: Mail") and "Task:" not in stable
+    assert [t.count("Task: open the mail") for t in (rest, other)] == [1, 1] and rest != other
+    assert asked[0].record.startswith("Task: open the mail\n")  # the run record keeps its readers' shape
+
+
 def test_the_child_gets_the_locked_flags_and_no_key(claude, monkeypatch):
     for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "FREEFALL_APP_TOKEN"):
         monkeypatch.setenv(name, "sk-fake-secret-" + name)
@@ -145,8 +169,8 @@ def test_the_child_gets_the_locked_flags_and_no_key(claude, monkeypatch):
                         ("--effort", "low"), ("--system-prompt", "SYSTEM PROMPT"), ("--permission-mode", "dontAsk"),
                         ("--settings", '{"alwaysThinkingEnabled":false}')):
         assert argv[argv.index(flag) + 1] == value, flag
-    assert not [k for k in env if k.startswith(("ANTHROPIC_", "OPENAI_", "CLAUDE_CODE", "FREEFALL_")) and k != "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]
-    assert env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1" and env["MAX_THINKING_TOKENS"] == "0" and "sk-fake" not in json.dumps(env)
+    assert not [k for k in env if k.startswith(("ANTHROPIC_", "OPENAI_", "CLAUDE_CODE", "FREEFALL_")) and k not in ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_DISABLE_THINKING")]
+    assert env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1" and "sk-fake" not in json.dumps(env)
     assert all(os.path.isabs(p) for p in env["PATH"].split(os.pathsep)) and "/tmp/planted" not in env["PATH"]
     for mode, expected in (("text", "claude"), ("api-key", "api-key"), ("signed-out", "signed-out")):
         claude.mode(mode)

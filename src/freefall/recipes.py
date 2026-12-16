@@ -9,6 +9,7 @@ that name, are one task with a blank: a third name fills it (`Recipes.fill`).
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import os
@@ -22,6 +23,7 @@ from pathlib import Path
 from .brain.names import Named, _own_key, named
 from .commands import Command, _unquote, element_name, element_role, parse_line, quote
 from .elements import ACTIONABLE, ElementTable
+from .issues_clean import GAVE, request_kind
 from .textfold import fold
 
 MAX_RECIPES = 500
@@ -65,6 +67,12 @@ def _fold(text: str) -> str:
     if not text.isascii():
         text = fold(text)
     return _key(text)
+
+
+@functools.lru_cache(maxsize=4096)
+def _secret(text: str) -> bool:
+    """A request that gives a secret is never learned, and one learned before is no longer read."""
+    return request_kind(text) == GAVE
 
 
 def _types_text(cmd: Command) -> bool:
@@ -127,6 +135,9 @@ class Recipes:
     def __init__(self, path: Path):
         self.path = Path(path)
         self._seen: tuple[tuple, list] | None = None  # what the file looked like, and what it held
+        if any(isinstance(e, dict) and isinstance(e.get("text"), str) and _secret(e["text"]) for e in self._read()):
+            with contextlib.suppress(OSError):
+                self._write(self._entries())  # a request that gave a secret, learned before, is gone from the file too
 
     def find(self, text: str, app: str) -> tuple[str, ...] | None:
         key = (_key(app), _key(text))
@@ -180,7 +191,7 @@ class Recipes:
     def learn(self, text: str, app: str, lines: Sequence[str]) -> bool:
         kept = steps(lines)
         key = (_key(app), _key(text))
-        if kept is None or not all(key):
+        if kept is None or not all(key) or _secret(text):
             return False
         entries = [e for e in self._entries() if (e["app"], e["text"]) != key]
         entries.append({"app": key[0], "text": key[1], "lines": kept})
@@ -207,7 +218,7 @@ class Recipes:
         return [
             e for e in self._read()
             if isinstance(e, dict) and isinstance(e.get("app"), str) and isinstance(e.get("text"), str)
-            and isinstance(e.get("lines"), list) and all(isinstance(x, str) for x in e["lines"])
+            and isinstance(e.get("lines"), list) and all(isinstance(x, str) for x in e["lines"]) and not _secret(e["text"])
         ]
 
     def _read(self) -> list:

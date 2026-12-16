@@ -28,7 +28,14 @@ __all__ = [
     "Provider",
     "StreamTiming",
     "ProviderError",
+    "STABLE_FIRST",
 ]
+
+
+# The first line of a request that begins with a part which stays the same from ask to ask, up to a blank line.
+# It is always the same, so what the Claude CLI makes of the start of a request (a fingerprint in its cache key)
+# never changes with the words.
+STABLE_FIRST = "The screen as it is now, then his request."
 
 
 class ProviderError(RuntimeError):
