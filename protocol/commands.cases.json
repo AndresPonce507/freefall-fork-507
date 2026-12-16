@@ -61,6 +61,8 @@
 {"line": "open Safari", "want": ["open", {"text": "Safari"}]},
 {"line": "find file \"Q3 Invoice.pdf\"", "want": ["file_find", {"text": "Q3 Invoice.pdf"}]},
 {"line": "menu \"File > Export as PDF…\"", "want": ["menu_run", {"text": "File > Export as PDF…"}]},
+{"line": "select \"Tuesday\"", "want": ["select", {"text": "Tuesday", "last": false}]},
+{"line": "select last \"see you Thursday\"", "want": ["select", {"text": "see you Thursday", "last": true}]},
 {"line": "find file invoice", "want": "find file needs a quoted name"},
 {"line": "menu File", "want": "menu needs a quoted name"},
 {"line": "Menu items are listed below", "want": null},

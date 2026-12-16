@@ -85,7 +85,7 @@ def test_a_bump_goes_on_by_itself_after_a_quiet_moment_in_the_same_app_and_a_cli
         await asyncio.sleep(0.05)
         assert len(planner.calls) == 1 and s.resume.pause  # still at it: nothing goes on
         clock.t += 1.6
-        await until_true(lambda: s.fresh_after is not None and not s.resume.pause)
+        await until_true(lambda: not s.resume.pause)  # the look at the screen is no longer awaited: the newest picture is fresh enough
         assert (await event(ws, "computer.commands"))["cmds"][0]["line"] == 'done "ok"'
 
     calls = play(monkeypatch, [WALK, 'done "ok"'], steps)

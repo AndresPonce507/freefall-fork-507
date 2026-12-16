@@ -188,7 +188,19 @@ _READ_OUT = re.compile(
     r"|\blee(?:me|lo|la|los|las|selo|sela)\b|\blee (?:esto|eso|este|ese|el|la|los|las)\b"
     r"|\bque (?:me |te |le |nos |les )?(?:dijo|dice|dijeron|escribio|escribe|pone|mando|manda)\b"
     r"|\bresum(?:en|ir|elo|ela|eme)\b|\bresume (?:esto|eso|este|ese)\b|\btraduc\w*"
+    r"|\bcompar(?:e|a|ar|ing|ison)\b|\bcheap(?:er|est)\b|\bbest deal\b|\bmas barat\w*|\btop \d+\b"  # prices go with their products
 )
+# A message he asks for: the whole message it answers must reach Claude, not its first 60 characters.
+_COMPOSE = re.compile(
+    r"\b(?:reply|respond|answer|write back|text (?:him|her|them)|let (?:him|her|them) know|tell (?:him|her|them)"
+    r"|responde(?:le|les)?|contesta(?:le|les)?|dile|digale|escribe(?:le|les)|mandale|avisale)\b"
+)
+# Words about place or size: the answer needs the picture, and positions.
+_SPATIAL = re.compile(
+    r"\b(?:move|drag|resize|nudge|swap|align|enlarge|shrink|mueve|mover|arrastra|agranda|achica)\b"
+    r"|\b(?:left|right|above|below|izquierda|derecha|arriba|abajo) (?:of|de)\b|\bnext to\b|\bal lado\b"
+)
+VISUAL_APPS = frozenset({"photos", "fotos", "preview", "vista previa"})  # a picture is the work there
 # A question, with or without its question mark, is asked about what is on the screen.
 _QUESTION = re.compile(
     r"^(?:what|who|whose|when|where|which|why|how|is|are|was|were|do|did|does|any|anything"
@@ -202,18 +214,33 @@ _ASKED_COMMAND = re.compile(
 )
 
 
+def _plain(task: str) -> str:
+    return fold(task.lower().replace("\u2019", "'")).encode("ascii", "ignore").decode().strip(" \t.!")
+
+
+def composes(task: str) -> bool:
+    """True when he asks for a message to someone: it answers a message on screen, whole."""
+    return _COMPOSE.search(_plain(task)) is not None
+
+
+def spatial(task: str) -> bool:
+    """True when the request is about where things are or how big: positions and the picture are needed."""
+    return _SPATIAL.search(_plain(task)) is not None
+
+
 def asks_to_read(task: str) -> bool:
     """True when the request needs the words on screen: send the picture and the full text."""
-    text = fold(task.lower().replace("\u2019", "'")).encode("ascii", "ignore").decode().strip(" \t.!")
+    text = _plain(task)
     return _READ_OUT.search(text) is not None or (_QUESTION.search(text) is not None and not _ASKED_COMMAND.match(text))
 
 
-def wants_image(table: ElementTable | None, frame: Frame, *, guide: bool, look: bool) -> bool:
-    """A screenshot goes out unless nobody asked to look and the element list is this frame's whole screen.
+def wants_image(table: ElementTable | None, frame: Frame, *, guide: bool, look: bool, app: str | None = None) -> bool:
+    """A screenshot goes out unless nobody asked to look and the element list is this frame's whole screen
+    (and the app in front is not one made of pictures).
 
     That means a table read for this frame or a later one, with GOOD_LIST usable elements
     spread over SPREAD of the frame (the list has no window of its own to measure against)."""
-    if guide or look or table is None or table.frame_seq < frame.seq:
+    if guide or look or table is None or table.frame_seq < frame.seq or (app or "").casefold() in VISUAL_APPS:
         return True
     ys = [el["y"] + el["h"] // 2 for el in table.elements.values()
           if element_name(el) and el.get("enabled") is not False and el["role"] in ACTIONABLE]

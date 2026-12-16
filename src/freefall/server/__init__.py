@@ -21,7 +21,7 @@ from websockets.asyncio.server import serve as ws_serve
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
 from .. import issues
-from . import listen, outside
+from . import outside, problems
 from .dispatch import DryRunOnly
 from .session import Session
 
@@ -66,7 +66,7 @@ async def _receive(s, msg):
         if s.job and s.job != asyncio.current_task():
             s.job.cancel()  # fail closed: a bug on a stop path must not leave a task acting
         s.telemetry and s.telemetry.event("task_failed", **issues.crash(exc))
-        await s.emit("error", code="task", message=listen.explain(exc).words)
+        await s.emit("error", code="task", message=problems.explain(exc).words)
 
 
 class Hub:

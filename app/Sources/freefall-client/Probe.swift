@@ -153,3 +153,17 @@ func fail(_ msg: String) -> Never {
     FileHandle.standardError.write(Data(("freefall-client: " + msg + "\n").utf8))
     exit(1)
 }
+
+extension AXNode {
+    /// Depth-first search, bounded so a huge tree cannot stall the probe.
+    func first(maxNodes: Int = 4000, where match: (AXNode) -> Bool) -> AXNode? {
+        var stack = [self]
+        var seen = 0
+        while let n = stack.popLast(), seen < maxNodes {
+            seen += 1
+            if match(n) { return n }
+            stack.append(contentsOf: n.children.reversed())
+        }
+        return nil
+    }
+}

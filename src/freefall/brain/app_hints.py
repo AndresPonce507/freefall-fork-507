@@ -71,7 +71,13 @@ HINTS: tuple[Hint, ...] = (
         lines=(
             "to go to a website write open \"https://...\"; do not type it into the address bar",
             "cmd+f opens the find bar for this page",
+            "cmd+shift+a searches every open tab in every window",
         ),
+    ),
+    Hint(
+        apps=("firefox", "arc", "brave browser", "microsoft edge"),
+        browser=True,
+        lines=("to go to a website write open \"https://...\"; do not type it into the address bar", "cmd+f finds text on the page"),
     ),
     Hint(
         sites=("gmail",),
@@ -119,3 +125,8 @@ def app_hints(
     if hint.browser:
         return _site(page_title) or hint.lines
     return hint.lines
+
+
+def tips(app: str | None, lines: tuple[str, ...]) -> list[str]:
+    """The prompt line for the front app's facts, or none."""
+    return [f"Tips for {app}: " + "; ".join(lines)] if lines else []

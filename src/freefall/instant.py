@@ -15,6 +15,8 @@
                                -> within 15 s of a scroll: one and a half times, half of it, the same, half of it
     keep scrolling [down] | keep going | keep doing it | sigue bajando
                                -> the same scroll, again and again (server/keep.py)
+    change X to Y | replace X with Y | cambia X por Y
+                               -> select "X", then type "Y" (one to three plain words each; edit.py)
 
     new tab, close tab, reload, go back, full screen, ...   (quick.py: the keys, only in an app where they mean that)
     google X | search youtube for X | busca X en google      -> open "<results page>"
@@ -35,9 +37,10 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from . import apps, quick
+from . import apps, edit, quick
 from .act.keys import parse_combo
 from .commands import MAX_TYPE_CHARS, quote
+from .framepoint import pointer_in_frame  # noqa: F401  (asked here by the session and the tests)
 from .textfold import fold
 
 REPEAT_WINDOW_S = 15.0
@@ -120,6 +123,7 @@ _KEEP = re.compile(
     re.I,
 )
 _SIGN = {"down": 1, "bajando": 1, "up": -1, "subiendo": -1}
+_SELECTS = {"select": "select ", "selectlast": "select last "}  # the Mac picks the text in his field; `last`: the piece at its end
 _SCALES = (1.0, 0.5, 1.5, 0.5)  # the _REPEAT groups after the direction: the same, a little more, more, less
 
 
@@ -129,7 +133,7 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat | seq
+    kind: str  # open | scroll | press | click | type | repeat | seq | select | selectlast
     text: str = ""  # open: the name; type: the text
     then: str = ""  # open: a web address to open once `text` (a browser) is open
     keys: tuple[str, ...] = ()
@@ -345,7 +349,12 @@ def _repeat(a: _Said) -> Intent | None:
     return _again(a.low, a.last_scroll, a.now)
 
 
-_ONE = (_quick, _search, _visit_said, _open, _scroll_es, _scroll, _tab, _zoom, _press, _click, _repeat)
+def _edit(a: _Said) -> Intent | None:
+    changed = edit.change(a.s)
+    return Intent("seq", parts=(Intent("select", text=changed[0]), Intent("type", text=changed[1]))) if changed else None
+
+
+_ONE = (_quick, _search, _visit_said, _open, _scroll_es, _scroll, _tab, _zoom, _press, _click, _repeat, _edit)
 _AND = re.compile(r"\s+(?:(?:and|y)\s+|(?=(?:scroll|baja|sube)\s))", re.I)  # "and", or a scroll said right after a scroll
 
 
@@ -457,6 +466,8 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return ["type " + quote(intent.text)] if intent.text else []
     if k == "open":
         return ["open " + quote(t) for t in (intent.text, intent.then) if t]
+    if k in _SELECTS:
+        return [_SELECTS[k] + quote(intent.text)]
     if k == "click":
         return [_click_line(intent, pointer, x, y)]
     raise InstantError(f"unknown instant command {k!r}")
@@ -469,32 +480,3 @@ def _click_line(intent: Intent, pointer, x: int, y: int) -> str:
     if intent.count == 2:
         return f"double {x} {y}"
     return f"click {x} {y}" + (" right" if intent.button == "right" else "")
-
-
-def pointer_in_frame(gx: float, gy: float, frame, displays: dict) -> tuple[int, int] | None:
-    """Global Quartz point -> pixels of `frame`, or None when outside it.
-
-    A cropped frame (target-app capture) carries `region` [x, y, w, h] in
-    global points; a whole-display frame maps through its display's origin
-    and size from `session.create`.
-    """
-    if not (isinstance(gx, (int, float)) and isinstance(gy, (int, float)) and math.isfinite(gx) and math.isfinite(gy)):
-        return None
-    region = frame.meta.get("region")
-    if isinstance(region, list) and len(region) == 4 and all(isinstance(v, (int, float)) for v in region):
-        ox, oy, w_pt, h_pt = region
-    else:
-        d = displays.get(frame.meta.get("display"))
-        if not d:
-            return None
-        try:
-            ox, oy = float(d["origin"][0]), float(d["origin"][1])
-            w_pt, h_pt = float(d["width_pt"]), float(d["height_pt"])
-        except (KeyError, IndexError, TypeError, ValueError):
-            return None
-    if not (w_pt > 0 and h_pt > 0):
-        return None
-    lx, ly = gx - ox, gy - oy
-    if not (0 <= lx < w_pt and 0 <= ly < h_pt):
-        return None
-    return int(lx * frame.width / w_pt), int(ly * frame.height / h_pt)

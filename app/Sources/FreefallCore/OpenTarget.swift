@@ -1,10 +1,11 @@
 import Foundation
 
-/// What `open "name"` means on this Mac: a plain folder, an app, or a web address.
+/// What `open "name"` means on this Mac: a plain folder, an app, a web address, or a plain document (opened, or shown in Finder).
 ///
 /// Pure: the file system is injected, so tests need no real apps. Paths
-/// resolve only to existing plain folders (never a file, a package or a
-/// program); names resolve to a well-known home folder ("downloads",
+/// resolve only to existing plain folders or, under the home folder, to
+/// plain documents on a short list of kinds (never an app, script, package,
+/// link file or macro file); names resolve to a well-known home folder ("downloads",
 /// "desktop") or to `<name>.app` in the usual application folders,
 /// case-insensitively. A web address or mail link (`webSchemes` only) goes to
 /// the default handler; any other scheme is refused. The client opens folders
@@ -13,6 +14,64 @@ public enum OpenTarget: Equatable, Sendable {
     case folder(path: String)
     case app(path: String)
     case web(url: String)
+    case document(path: String)
+    case reveal(path: String)
+
+    /// The only file kinds a spoken open may start. Mirrored in src/freefall/safety/documents.py (a test compares them).
+    public static let documentTypes: Set<String> = [
+        "pdf", "rtf", "txt", "md", "csv", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "odt", "ods", "odp",
+        "png", "jpg", "jpeg", "gif", "heic", "tif", "tiff", "bmp", "webp", "mp3", "m4a", "wav", "aac", "aiff", "flac", "mp4", "mov", "m4v",
+    ]
+
+    /// A path inside the home folder: not ~/Library, not hidden, and without line breaks or control characters.
+    public static func insideHome(_ path: String, root: String) -> Bool {
+        let unsafe = CharacterSet.controlCharacters.union(.newlines)
+        guard path.hasPrefix(root + "/"), !path.hasPrefix(root + "/Library/"), !path.unicodeScalars.contains(where: unsafe.contains) else { return false }
+        return !path.split(separator: "/").contains { $0.hasPrefix(".") }
+    }
+
+    public static func isDocument(_ path: String, home: String) -> Bool {
+        let root = home.hasSuffix("/") ? String(home.dropLast()) : home
+        return insideHome(path, root: root) && documentTypes.contains((path as NSString).pathExtension.lowercased())
+    }
+
+    /// A document path ("~/x.pdf", "/Users/me/x.pdf") or "newest <kind>" (found by `newest`), when it is a real plain document.
+    static func document(_ spoken: String, home: String, isFile: (String) -> Bool, newest: (String) -> String?) -> String? {
+        let n = spoken.trimmingCharacters(in: .whitespaces)
+        let path: String
+        if n.hasPrefix("/") || n.hasPrefix("~/") {
+            path = ((n.hasPrefix("~") ? home + n.dropFirst() : n) as NSString).standardizingPath
+        } else if n.lowercased().hasPrefix("newest "), let found = newest(String(n.dropFirst(7))) {
+            path = found
+        } else {
+            return nil
+        }
+        return isDocument(path, home: home) && isFile(path) ? path : nil
+    }
+
+    /// What the brain is told was opened: never another app's name.
+    public var kind: String {
+        switch self {
+        case .app: "app"
+        case .folder: "folder"
+        case .web: "web"
+        case .document, .reveal: "file"
+        }
+    }
+
+    public var file: String? {
+        switch self {
+        case .document(let path), .reveal(let path): path
+        default: nil
+        }
+    }
+
+    /// "reveal <file>" shows it in Finder, "newest <kind>" opens it; nil when the words are neither (or name no real document).
+    private static func spokenFile(_ n: String, _ doc: (String) -> String?) -> OpenTarget? {
+        let low = n.lowercased()
+        if low.hasPrefix("reveal ") { return doc(String(n.dropFirst(7))).map { OpenTarget.reveal(path: $0) } }
+        return low.hasPrefix("newest ") ? doc(n).map { OpenTarget.document(path: $0) } : nil
+    }
 
     public static let webSchemes: Set<String> = ["http", "https", "mailto"]
     /// The only fields a mail link keeps: `attach` would hand the mail app a file from this Mac.
@@ -102,10 +161,14 @@ public enum OpenTarget: Equatable, Sendable {
     /// - Parameters:
     ///   - isFolder: true when `path` is an existing plain folder (not a package).
     ///   - list: the entry names of a directory.
-    public static func resolve(_ name: String, home: String, isFolder: (String) -> Bool,
-                               list: (String) -> [String]) -> OpenTarget? {
+    ///   - isFile: true when `path` is an existing regular file (not a folder, package or link).
+    ///   - newest: the path of the newest document of a kind ("download", "pdf"), spoken after "newest ".
+    public static func resolve(_ name: String, home: String, isFolder: (String) -> Bool, list: (String) -> [String],
+                               isFile: (String) -> Bool = { _ in false }, newest: (String) -> String? = { _ in nil }) -> OpenTarget? {
         let n = name.trimmingCharacters(in: .whitespaces)
         guard !n.isEmpty, !n.contains("\0") else { return nil }
+        func doc(_ s: String) -> String? { document(s, home: home, isFile: isFile, newest: newest) }
+        if let file = spokenFile(n, doc) { return file }
         if let url = URL(string: n), let scheme = url.scheme?.lowercased() {
             let hasTarget = scheme == "mailto" ? !url.path.isEmpty : url.host != nil
             guard webSchemes.contains(scheme), hasTarget else { return nil }
@@ -115,7 +178,7 @@ public enum OpenTarget: Equatable, Sendable {
         if n.hasPrefix("/") || n == "~" || n.hasPrefix("~/") {
             let raw = n.hasPrefix("~") ? home + n.dropFirst() : n
             let path = (raw as NSString).standardizingPath
-            return isFolder(path) ? .folder(path: path) : nil
+            return isFolder(path) ? .folder(path: path) : doc(path).map { OpenTarget.document(path: $0) }
         }
         let low = n.lowercased()
         if let sub = folders[low] {

@@ -13,11 +13,12 @@ struct ReachEnv {
 private final class Hits: @unchecked Sendable { var paths: [String] = [] }
 
 extension Executor {
-    /// `find file "name"`, `menu "A > B"` and the Mac's own keys (volume, music, screenshot, desktop); nil for any other command. Neither posts an event or falls back to a click.
+    /// `find file "name"`, `menu "A > B"`, `select "text"` and the Mac's own keys (volume, music, screenshot, desktop); nil for any other command. Neither posts an event or falls back to a click.
     func runReach(_ cmd: Command) -> ExecOutcome? {
         switch cmd {
         case .findFile(let name): return findFile(name)
         case .menuRun(let spec): return menu(spec)
+        case .selectText(let text, let last): return selectInFocus(text, last: last)
         case .press(let keys): return systemPress(keys)
         default: return nil
         }

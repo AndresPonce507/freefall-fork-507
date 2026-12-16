@@ -173,6 +173,8 @@ class Brain(DoneChecks, Pointing, Seeking, Afterwards):
         self.cfg = config or BrainConfig()
         self.print = printer or Printer(clock)
         self.cursor = cursor
+        self.cursor_in: Callable[[Frame], tuple[int, int] | None] | None = None  # a client's frames carry no display: this maps its pointer
+        self.tips: Callable[[], list[str]] | None = None  # the front app's tips, asked each turn
         self.ax_chain = ax_chain
         self.user_idle = user_idle
         self.confirmed: list[str] = []
@@ -261,6 +263,8 @@ class Brain(DoneChecks, Pointing, Seeking, Afterwards):
                 self.task = text
 
     def _cursor_px(self, frame: Frame) -> tuple[int, int] | None:
+        if self.cursor_in:
+            return self.cursor_in(frame)
         if not self.cursor or frame.display is None:
             return None
         try:
@@ -268,6 +272,9 @@ class Brain(DoneChecks, Pointing, Seeking, Afterwards):
         except Exception:
             return None
         return Mapping.for_frame(frame).to_shot(gx, gy)
+
+    def _hints(self) -> list[str]:
+        return [*self.hints, *(self.tips() if self.tips else ())]
 
     async def _decide(self, questions, *, text: str, images=()) -> list | None:
         if self.decider is None:
@@ -481,7 +488,7 @@ class Brain(DoneChecks, Pointing, Seeking, Afterwards):
             tasks_summary=self.tasks.summary(),
             notes=self.tasks.notes(a.id if a else None),
             transcript=self.transcript,
-            hints=self.hints,
+            hints=self._hints(),
             dry_run=self.cfg.dry_run,
             space=self.space,
             pointer=self.pointer is not None and not self.cfg.guide,

@@ -6,12 +6,12 @@ import ScreenCaptureKit
 /// When to start capture again; pure, so nothing here touches ScreenCaptureKit.
 /// Errors back off (0.5 s doubling to 30 s) until a frame goes out, so a start that keeps failing never spins.
 struct CaptureKeeper {
-    enum Why { case error, wake }
+    enum Why { case error, wake, display }
     private var failures = 0
 
     /// Seconds to wait before starting again.
     mutating func restart(_ why: Why) -> Double {
-        guard why == .error else { return 1 }
+        guard why == .error else { return why == .display ? 0 : 1 }
         defer { failures += 1 }
         return min(0.5 * Double(1 << min(failures, 6)), 30)
     }
@@ -81,7 +81,7 @@ extension ScreenCapturer {
         lastDisplayCheck = clock.now()
         guard let next = watch.next(pointer: Displays.pointer, displays: Displays.all(), current: fullDisplay, settled: settled) else { return }
         options.displayID = next.id
-        restart(.wake)
+        restart(.display)
     }
 
     /// Wake and screen changes, for as long as the capturer lives.

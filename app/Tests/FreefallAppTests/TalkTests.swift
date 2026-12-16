@@ -11,9 +11,13 @@ final class FakeEar: Ear {
     var stopped = false
     /// What `finish()` delivers as the final text.
     var onFinish = ""
+    var finishes = 0
     func start(hints: [String]) async throws {}
     func feed(_ pcm: Data) { fed.append(pcm) }
-    func finish() async { if !onFinish.isEmpty { onText?(onFinish, true) } }
+    func finish() async {
+        finishes += 1
+        if !onFinish.isEmpty { onText?(onFinish, true) }
+    }
     func stop() { stopped = true }
 }
 
@@ -36,12 +40,17 @@ final class FakeMic: Microphone {
 
 final class FakeSession: TalkSession {
     var speaking = false
+    var spokenLine = ""
+    var silenced = 0
     var namesOnScreen = ["Reply", "Send"]
     var active: [Bool] = []
     var heard: [String] = []
     func setActive(_ on: Bool) { active.append(on) }
     func resumeInput() {}
-    func stopSpeaking() {}
+    func stopSpeaking() {
+        silenced += 1
+        speaking = false
+    }
     func hear(utterance: String, text: String, final: Bool) { heard.append("\(utterance) \(text) \(final)") }
 }
 
@@ -151,6 +160,18 @@ final class FakeSession: TalkSession {
     live[0].work()
     #expect(!r.talk.open && !r.mic.running && r.ear.stopped)
     #expect(r.session.active == [true, false])
+}
+
+@MainActor @Test func five_quiet_minutes_tell_him_the_microphone_closed_and_a_press_does_not() async {
+    let r = Rig()
+    var told: [String] = []
+    r.talk.onNotice = { told.append($0) }
+    r.talk.start(); r.talk.finish()
+    await r.talk.closed()
+    #expect(told.isEmpty)  // his own second press needs no notice
+    r.talk.start()
+    r.timers.last { $0.live && $0.seconds == 300 }?.work()
+    #expect(told == [Talk.quietClosed] && !r.talk.open)
 }
 
 @MainActor @Test func talkSendsWordsHeardBeforeFreefallSpokeAndNeverWordsHeCancelled() async {

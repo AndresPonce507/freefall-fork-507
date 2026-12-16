@@ -260,7 +260,7 @@ def test_element_command_cannot_bypass_confirmation(approved):
             await asyncio.sleep(0.05)
             work = asyncio.create_task(s.call("act", lines=["press #3"]))
             q = await until(ws, "confirm.request")  # asserts no computer.commands went out first
-            assert q["summary"] == 'press #3 (button "Send")'
+            assert q["summary"] == 'Press the button "Send"'
             await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=approved)
             if approved:
                 c = (await until(ws, "computer.commands"))["cmds"][0]
@@ -316,7 +316,7 @@ def test_planner_gets_the_table_and_acts_by_id(monkeypatch):
         async with client(decider="fake") as (ws, s):
             await send(ws, "ax.elements", **payload(FIELD, SEARCH, RESULT))
             await asyncio.sleep(0.05)
-            await send(ws, "input.text.append", text="search for Jev")
+            await send(ws, "input.text.append", text="put Jev in the box and look it up")  # not a search the Mac does alone
             lines = []
             for _ in range(3):
                 c = (await until(ws, "computer.commands"))["cmds"][0]
@@ -384,8 +384,29 @@ def test_a_named_turn_lists_names_without_numbers_or_places():
         return messages[1].content, bool(images)
 
     context, picture = ask()
-    assert not picture and not re.search(r"#\d|@\d", context) and context.count('button "Reply"\n') == 2  # two Replies: two lines, still told apart by role and value
+    assert not picture and not re.search(r"@\d", context) and re.findall(r"#\d+", context) == ["#1", "#2"]  # only the twin Replies are numbered
+    assert screen.twins_only().elements.keys() == {1, 2}
     assert all(re.search(rf"#\d+ {line} @\d+,\d+", ask(feedback=['press "Reply" did not run'])[0]) for line in ('button "Reply"', 'button "Item 9"'))  # a repair presses by number
     for said, bare in (("reply to Ana", True), ("what does this say", False)):  # a number he never saw is a guess: loop.py ties it to nothing
         assert opening(said, frame, screen, app="Mail")[0][1].bare is bare
     assert "#1 button" in ask("what does this say")[0] and ask("what does this say")[1]  # a read-out has the picture and the numbers
+
+
+def test_the_focused_draft_reaches_claude_whole_and_the_pointer_line_is_tagged():
+    draft = "Hi Ana, " + "x" * 290
+    t = table(dict(FIELD, focused=True, value=draft), dict(SEARCH, value="y" * 100), SEND)
+    for bare in (False, True):
+        lines = t.lines(bare=bare, pointer=(100, 18))
+        assert draft in lines[0] and "(focused)" in lines[0] and ("y" * 60 + "…") in lines[1] and "(under the pointer)" in lines[1]
+        assert sum("(under the pointer)" in line for line in lines) == 1
+    from freefall.records import Cleaner  # the run record promises a text field's words are gone: a tag must not hide them
+    record = Cleaner().context("\n".join(t.lines(pointer=(100, 18))))
+    assert "Hi Ana" not in record and "xxxx" not in record
+
+
+def test_a_twin_is_pressed_by_its_number_and_a_unique_button_is_not():
+    t = table(dict(SEARCH, n=1, title="Add to cart"), dict(SEARCH, n=2, title="Add to cart", y=40), dict(SEND, n=3))
+    parser = LineParser(width=W, height=H, elements=t.twins_only())
+    second, unique = parser.feed("press #2\npress #3\n")
+    assert second.verb == "el_press" and second.args["element"]["y"] == 40
+    assert isinstance(unique, Rejected)

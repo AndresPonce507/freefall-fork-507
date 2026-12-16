@@ -3,6 +3,7 @@
 No model and no process: `ask` is a fake whose turns stream what the test lets them.
 """
 import asyncio
+import logging
 
 import pytest
 
@@ -133,7 +134,7 @@ def test_different_words_return_none_and_cancel_the_rest():
         ask = Asker()
         early = EarlyStart(ask, safe=lambda _: True, fresh_s=0)
         early.hear("reply to this")
-        early.hear("reply to the")  # the recogniser changed its mind
+        early.hear("reply to Bob")  # the recogniser changed its mind
         assert early.take("send it to bob") is None
         await settle()
         assert [t.cancels for t in ask.turns.values()] == [1, 1]
@@ -255,3 +256,59 @@ def test_answers_written_for_different_tables_never_agree_on_an_element_number()
 def test_a_trailing_word_that_can_be_the_message_still_counts():
     assert words("reply to Anna ok") == ("reply", "to", "anna", "ok")
     assert words("tell her I think so") == ("tell", "her", "i", "think", "so")
+
+
+def test_an_ask_ending_open_waits_for_its_words_to_settle_and_a_newer_partial_replaces_it():
+    async def run():
+        ask = Asker()
+        early = EarlyStart(ask, safe=lambda _: True, settle_s=0.03)
+        early.hear("send an email to")
+        await asyncio.sleep(0.01)
+        early.hear("send an email to bob")  # newer words: the open one is never asked
+        assert list(ask.turns) == ["send an email to bob"]
+        early.hear("send an email to bob saying")
+        await asyncio.sleep(0.06)  # unchanged for settle_s: asked
+        assert list(ask.turns) == ["send an email to bob", "send an email to bob saying"]
+
+    asyncio.run(run())
+
+
+def test_replaying_every_prefix_of_a_sentence_asks_nothing_that_ends_open():
+    async def run():
+        ask = Asker()
+        early = EarlyStart(ask, safe=lambda _: True, fresh_s=0, settle_s=0.05)
+        said = ["send", "an", "email", "to", "bob", "saying", "that", "the", "report", "is", "ready"]
+        for n in range(1, len(said) + 1):
+            early.hear(" ".join(said[:n]))
+        await settle()
+        assert list(ask.turns) == [" ".join(said[:n]) for n in (3, 5, 9, 10, 11)]  # "...to", "...saying", "...that", "...the" skipped
+
+    asyncio.run(run())
+
+
+def test_one_line_tells_how_many_asks_were_made_cancelled_and_taken_and_holds_no_words(caplog):
+    async def run():
+        early = EarlyStart(Asker(), safe=lambda _: True, fresh_s=0, max_live=2)
+        for text in ("reply to this", "reply to this email", "reply to this email today"):
+            early.hear(text)
+        await settle()
+        early.take("reply to this email today")
+        await early.drop()
+
+    with caplog.at_level(logging.INFO, logger="freefall.early"):
+        asyncio.run(run())
+    assert [r.getMessage() for r in caplog.records] == ["early asks=3 cancelled=2 outcome=taken ran=0"]
+
+
+def test_a_named_line_is_released_at_its_closing_quote_and_a_later_word_after_it_stops_the_take():
+    async def run():
+        ask = Asker({"open the safari app": ('open "Safari"', ' "Mail"\n'), "open the safari": ('open "Safari"', "\n")})
+        early = EarlyStart(ask, safe=lambda _: True, fresh_s=0)
+        early.hear("open the safari")
+        early.hear("open the safari app")
+        await settle()
+        assert early.agreed() == ['open "Safari"']  # no newline yet
+        ask.turns["open the safari app"].go.set()
+        await settle()
+        assert early.take("open the safari app") is None  # not whole after all
+    asyncio.run(run())

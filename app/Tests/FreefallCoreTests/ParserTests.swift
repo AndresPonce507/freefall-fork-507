@@ -31,6 +31,7 @@ extension Command {
         case .open(let t): return ["open", ["text": t]]
         case .findFile(let n): return ["file_find", ["text": n]]
         case .menuRun(let s): return ["menu_run", ["text": s]]
+        case .selectText(let t, let last): return ["select", ["text": t, "last": last] as [String: Any]]
         case .pointAt(let x, let y, let l): return ["point_at", ["x": x, "y": y, "label": l] as [String: Any]]
         case .pointElement(let n, let l): return ["el_point", ["el": n, "label": l] as [String: Any]]
         case .circle(let x, let y, let r): return ["circle", ["x": x, "y": y, "r": r]]

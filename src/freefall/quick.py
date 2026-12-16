@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 from .act.keys import parse_combo
 from .commands import element_name
-from .elements import ACTIONABLE
+from .elements import ACTIONABLE, EDITABLE
 from .textfold import fold
 
 WEB = frozenset(["safari", "chrome", "firefox", "arc", "edge", "brave", "opera", "vivaldi", "chromium", "orion"])  # words of a browser's name
@@ -29,7 +29,7 @@ class Row:
     keys: tuple[str, ...]
     menu: tuple[str, ...]  # the app's own menu item for it, by name
     where: frozenset | None
-    gives_way: frozenset = frozenset()  # a listed control with one of these words is what he means: the page's own button wins
+    gives_way: frozenset = frozenset()  # he said one of these words and a listed control has one: the page's own button wins
 
 
 def _row(phrase: str, keys: str, menu: tuple[str, ...], where, gives_way: frozenset = frozenset()) -> Row:
@@ -39,18 +39,21 @@ def _row(phrase: str, keys: str, menu: tuple[str, ...], where, gives_way: frozen
 _THE = r"(?:(?:the|this|that|my|current|la|esta|esa|actual) )?"
 _SOUND = r"(?:the )?(?:volume|sound|music|el volumen|el sonido|la musica)"
 PLAYING = frozenset(["play", "pause", "resume", "pausa", "reproducir", "reproduce"])
+PLAY_WORDS = frozenset(["play", "resume", "reanuda", "reproduce", "reproducir"])
+MUTES = frozenset(["mute", "unmute", "silencia", "silenciar", "desilencia", "mic", "microphone", "microfono"])
+CALLS = frozenset(["zoom", "teams", "facetime", "webex", "skype", "discord"])  # words of an app's name: there "mute" is his microphone
 _MEDIA = r"(?:the |el |la )?(?:music|song|video|podcast|audio|musica|cancion)"
 MEDIA = (
     _row(rf"volume up|turn (?:the )?volume up|turn up {_SOUND}|(?:make it |a bit )?louder|turn it up|(?:raise|increase) {_SOUND}"
          r"|sube (?:el )?volumen|sube la musica|subele(?: el volumen)?|mas alto|mas fuerte|volumen arriba", "volumeup", (), ANY),
     _row(rf"volume down|turn (?:the )?volume down|turn down {_SOUND}|(?:make it |a bit )?(?:quieter|softer)|turn it down|(?:lower|decrease|reduce) {_SOUND}"
          r"|baja (?:el )?volumen|baja la musica|bajale(?: el volumen)?|mas bajo|mas suave|volumen abajo", "volumedown", (), ANY),
-    _row(rf"mute(?: it| {_SOUND})?|silencia(?:r)?(?: {_SOUND})?", "muteon", (), ANY),
-    _row(rf"unmute(?: it| {_SOUND})?|un-mute|quita(?:le)? el silencio|desilencia|activa el sonido", "muteoff", (), ANY),
+    _row(rf"mute(?: it| {_SOUND})?|silencia(?:r)?(?: {_SOUND})?", "muteon", (), ANY, MUTES),
+    _row(rf"unmute(?: it| {_SOUND})?|un-mute|quita(?:le)? el silencio|desilencia|activa el sonido", "muteoff", (), ANY, MUTES),
     _row(rf"(?:play|pause|resume|pausa|pausar|reanuda|reproduce|reproducir)(?: it| {_MEDIA})?|dale (?:play|pausa)|(?:stop|para|deten|detiene) {_MEDIA}",
          "playpause", (), ANY, PLAYING),
     _row(r"(?:next|skip)(?: (?:the |this )?(?:song|track))|skip|siguiente (?:cancion|tema)|(?:cancion|tema) siguiente|salta la cancion",
-         "nexttrack", (), ANY),
+         "nexttrack", (), ANY, frozenset(["skip"])),
     _row(r"(?:previous|last) (?:song|track)|(?:cancion|tema) anterior|anterior (?:cancion|tema)|(?:cancion|tema) previa", "previoustrack", (), ANY),
     _row(r"(?:take (?:a )?|capture (?:the )?)(?:screenshot|screen shot|screen capture|screen)|screenshot|(?:toma|tomar|saca|haz)(?:r)? (?:una )?(?:captura(?: de pantalla)?|pantallazo)"
          r"|captura de pantalla", "cmd+shift+3", (), ANY),
@@ -106,12 +109,31 @@ def names(table) -> frozenset[str]:
     return frozenset(w for el in (table.elements.values() if table else ()) if el.get("role") in ACTIONABLE for w in words_of(element_name(el)))
 
 
+def _found(low: str) -> Row | None:
+    return next((r for r in ROWS if r.phrase.fullmatch(low)), None)
+
+
+def _gives_way(found: Row, low: str, app: str | None, listed: frozenset) -> bool:
+    """A word he said names a control listed on this screen (the page's own button wins), or he mutes in a call (that is his microphone)."""
+    if found.keys[0] in ("muteon", "muteoff") and words_of(app) & CALLS:
+        return True
+    return bool(found.gives_way & words_of(low) and found.gives_way & listed)
+
+
+def already(low: str, listed: frozenset) -> str | None:
+    """"play" said while the screen lists a Pause and no Play: it plays already, and the media key would pause it."""
+    found = _found(low)
+    if found and found.keys == ("playpause",) and words_of(low) & PLAY_WORDS and listed & {"pause", "pausa"} and "play" not in listed:
+        return "Already playing."
+    return None
+
+
 def row(low: str, app: str | None, menu: Sequence[dict] = (), listed: frozenset = frozenset()) -> tuple[str, ...] | None:
     """The keys a whole quick phrase presses in `app`, or None: not a quick phrase, or one the keys do not mean there."""
     if (nth := _NTH_TAB.fullmatch(low)) and words_of(app) & WEB:  # cmd+2 is the second tab in a browser
         return ("cmd", NTH.get(nth[1] or "", nth[2]))
-    found = next((r for r in ROWS if r.phrase.fullmatch(low)), None)
-    if found is None or found.gives_way & listed:
+    found = _found(low)
+    if found is None or _gives_way(found, low, app, listed):
         return None
     if found.where is not None and not words_of(app) & found.where:
         return None
@@ -177,3 +199,48 @@ def search(s: str, app: str | None) -> str | None:
         return None
     site = (found.groupdict().get("site") or "google").lower()
     return SEARCH_PAGES[site] + query
+
+
+# ------------------------------------------------------------------ a site's own keys and search: the page's title says which site is open
+SITE_KEYS = {"youtube": (
+    _row(r"(?:go |make it |put it |enter |exit |leave |toggle )?(?:full ?screen|pantalla completa)(?: mode)?", "f", (), WEB),
+    _row(r"(?:skip|jump) (?:ahead|forward)(?: (?:10|ten) seconds)?|(?:skip|jump|fast forward|forward) (?:10|ten) seconds|fast forward|forward|adelanta(?:r)?", "l", (), WEB),
+    _row(r"rewind|skip back|(?:rewind|skip back|(?:go )?back) (?:10|ten) seconds|back a bit|atrasa(?:r)?", "j", (), WEB),
+    _row(r"(?:play )?(?:the )?next video|siguiente video|next", "shift+n", (), WEB),
+)}
+_TITLE_PART = re.compile(r"\s+[-|–—]\s+")
+_BROWSER_NAMES = WEB | {"google", "microsoft"}
+
+
+def site(app: str | None, title: str | None) -> str | None:
+    """The site a browser's page is, by its title ("Song - YouTube - Google Chrome"); None when it is not one we know."""
+    parts = [p.strip().casefold() for p in _TITLE_PART.split(title or "")]
+    at = max((i for i, p in enumerate(parts) if p in SITE_KEYS), default=None)
+    ok = at is not None and (at == len(parts) - 1 or words_of(parts[at + 1]) <= _BROWSER_NAMES)  # only the browser's name, then its profile, may follow
+    return parts[at] if ok and words_of(app) & WEB else None
+
+
+def site_keys(low: str, where: str | None, table) -> tuple[str, ...] | None:
+    """The page's own keys for a whole phrase; None while a text field has the keyboard, since the letters would be typed into it."""
+    if where is None or any(el.get("focused") is True and el.get("role") in EDITABLE for el in table.elements.values()):
+        return None
+    found = next((r for r in SITE_KEYS[where] if r.phrase.fullmatch(low)), None)
+    return found.keys if found else None
+
+
+_BARE = re.compile(r"^(?:search|look up|find)\s+(?:for\s+)?(?P<q>.+)$", re.IGNORECASE)
+
+
+def site_search(s: str, where: str | None) -> str | None:
+    """"search lofi" on a page of a site with its own search: that site's results, not Google's."""
+    found = _BARE.match(s)
+    if where not in SEARCH_PAGES or not found or _found(fold(s).lower()) or any(p.match(s) for p in _SEARCHES):
+        return None
+    query = _query(found["q"])
+    return SEARCH_PAGES[where] + query if query else None
+
+
+def on_site(low: str, said: str, app: str | None, table) -> tuple[str, ...] | str | None:
+    """On a known site's page: the keys of what he said (`low` is folded, `said` is his own words), or the address of its results."""
+    where = site(app, table.title if table is not None else None)
+    return site_keys(low, where, table) or site_search(said, where)

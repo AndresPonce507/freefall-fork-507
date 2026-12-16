@@ -21,6 +21,8 @@ One command per line; a line is executed as soon as its newline arrives.
                                        for 8 s, wait only waits, 60 s at most; no model call)
     find file "name" | menu "File > Export as PDF…"   (a Spotlight search of the home folder, answered with
                                        paths; a menu item pressed by its path, never clicked)
+    select "text" | select last "text"   (the Mac picks that text in the focused field, so the next type replaces it:
+                                       the one place it stands, or the end of the field; the step fails if the app ignores it)
     point X Y ["label"] | point #N ["label"]        (Guide: show, never act)
     circle X Y R    arrow X1 Y1 X2 Y2    highlight X Y W H    clear
                                                     (ink on the overlay; an
@@ -77,6 +79,15 @@ def quote(text: str) -> str:
     """Double-quoted, with the escapes `_unquote` (and the Swift parser) read."""
     s = text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
     return f'"{s}"'
+
+
+_CLOSED = re.compile(r'(?:open|focus|menu|find|press|click)\s+(?:[A-Za-z]+\s+)?"(?:[^"\\]|\\.)+"')
+
+
+def closed_name(line: str) -> bool:
+    """A line that names its target in one quoted text and ends at the closing quote: it is whole before its newline.
+    say, type, key and wait lines are left out: their text may hold a quote or go on."""
+    return _CLOSED.fullmatch(line.strip()) is not None
 
 
 def split_name(rest: str) -> tuple[list[str], str]:

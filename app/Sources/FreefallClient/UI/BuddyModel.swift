@@ -23,25 +23,11 @@ public final class BuddyModel: ObservableObject {
         public var alpha: Double
     }
 
-    public struct Bubble: Equatable {
-        public enum Style: Equatable { case transcript, say, notice }
-        public var text: String
-        public var style: Style
-        public var start: Double
-        /// Seconds the line stays up before it fades: his words and Freefall's both go after a moment.
-        private var hold: Double {
-            if style == .notice { return 1.2 }
-            return (style == .say ? min(0.9, 0.022 * Double(text.count)) : 0) + 3 + 0.04 * Double(text.split(separator: " ").count)
-        }
-        /// When it begins to fade.
-        public var fadeStart: Double { start + hold }
-        public func expired(at time: Double) -> Bool { time > start + hold + Theme.Duration.slow }
-        public func opacity(at time: Double) -> Double { max(0, min(1, 1 - (time - start - hold) / Theme.Duration.slow)) }
-    }
-
     public struct Confirm: Equatable {
         public var id: String
         public var summary: String
+        /// Who it goes to and what he wrote: drawn on the card, never spoken or announced.
+        public var detail = ""
         public var total: Double
         public var start: Double
         public var pausedFor: Double = 0
@@ -53,6 +39,7 @@ public final class BuddyModel: ObservableObject {
         var unseen: Double = 0
         var waited: Double = 0
         var laidOut = false
+        var cuedAgain = false
         public func remaining(at time: Double) -> Double {
             if auto { return max(0, total - seen) }
             let paused = pausedFor + (hoverStart.map { time - $0 } ?? 0)
@@ -83,8 +70,10 @@ public final class BuddyModel: ObservableObject {
         }
     }
 
-    /// How long Guide ink and points stay up (seconds), fading at the end.
-    public static let guideInkSeconds = 6.0
+    /// The most a Guide mark stays up (seconds): it goes sooner when he clicks it or the next lesson clears it.
+    public static let guideInkSeconds = 60.0
+    /// How long the companion waits at a Guide point (seconds).
+    public static let guideHoldSeconds = 6.0
 
     @Published public var state: BuddyState = .idle
     @Published public var labelText: String = ""
@@ -94,7 +83,7 @@ public final class BuddyModel: ObservableObject {
     @Published var topSpot: TopSpot?
     @Published public var confirm: Confirm?
     /// Questions that came while one was on the screen; each waits its turn and counts down only once shown.
-    var queued: [(id: String, summary: String, countdown: Double, auto: Bool)] = []
+    var queued: [(id: String, summary: String, countdown: Double, auto: Bool, detail: String)] = []
     /// When the microphone last heard anything; a quiet listener lets the overlay's timer sleep.
     var lastSound: Double = 0
     @Published public var micLevel: Double = 0
@@ -123,6 +112,9 @@ public final class BuddyModel: ObservableObject {
     public var onConfirm: ((String, Bool) -> Void)?
     /// Said aloud once, when a countdown begins to show.
     public var onCountdown: ((String) -> Void)?
+    /// The two-note cue for a question that needs him; the app sets it, so tests stay silent.
+    public var chime: () -> Void = {}
+    static let cueAgainAfter = 20.0
     /// Is the screen the pill is on awake and unlocked, with the pill's window showing? Set by the app; no until then.
     var screenReady: (CGDirectDisplayID) -> Bool = BuddyModel.screenAwakeAndUnlocked
     /// Is that screen awake and unlocked, whatever our window does? A pill that cannot show there is ours to repair.
@@ -190,6 +182,7 @@ public final class BuddyModel: ObservableObject {
             return
         }
         heldLabel = nil
+        if s != .listening, s != .thinking, bubble?.style == .transcript { bubble = nil }  // his words give way to what it does
         let changed = s != state
         state = s
         labelText = text ?? s.word
@@ -211,19 +204,20 @@ public final class BuddyModel: ObservableObject {
     /// Seconds a countdown shows, at least, whatever the engine asks.
     public static let countdownSeconds = 4.0
 
-    public func requestConfirm(id: String, summary: String, countdown: Double, auto: Bool = false) {
+    public func requestConfirm(id: String, summary: String, countdown: Double, auto: Bool = false, detail: String = "") {
         let auto = auto && countdown > 0  // no time given is not a countdown
-        if confirm == nil { show(id: id, summary: summary, countdown: countdown, auto: auto) } else { queued.append((id, summary, countdown, auto)) }
+        if confirm == nil { show(id: id, summary: summary, countdown: countdown, auto: auto, detail: detail) } else { queued.append((id, summary, countdown, auto, detail)) }
     }
 
-    private func show(id: String, summary: String, countdown: Double, auto: Bool) {
+    private func show(id: String, summary: String, countdown: Double, auto: Bool, detail: String) {
         let total = auto ? max(countdown, Self.countdownSeconds) : max(1, countdown)
-        let c = Confirm(id: id, summary: String(summary.prefix(300)), total: total, start: Self.now, auto: auto)
+        let c = Confirm(id: id, summary: String(summary.prefix(300)), detail: String(detail.prefix(300)), total: total, start: Self.now, auto: auto)
         confirm = c
         set(state: .waiting, text: "Waiting for you")
         let spoken = auto ? CountdownPill.words(summary: c.summary, left: Int(total)).spoken : ConfirmPill.words(summary: c.summary).spoken
         Announcer.shared.announce(spoken, high: true)
-        if auto { onCountdown?(spoken) }
+        if !auto { chime() }
+        onCountdown?(spoken)
     }
 
     /// A click on No or Yes: only on a question that has been up for 0.4 s and still has time, so a click meant for
@@ -247,7 +241,7 @@ public final class BuddyModel: ObservableObject {
         set(state: approved ? .working : .idle)
         if !queued.isEmpty {
             let n = queued.removeFirst()
-            show(id: n.id, summary: n.summary, countdown: n.countdown, auto: n.auto)
+            show(id: n.id, summary: n.summary, countdown: n.countdown, auto: n.auto, detail: n.detail)
             confirm?.laidOut = pillRect != nil  // the pill stays where it was; a same-sized one reports nothing new
         }
     }
@@ -280,6 +274,18 @@ public final class BuddyModel: ObservableObject {
     public func draw(_ i: Ink) {
         ink.append(i)
         if ink.count > 24 { ink.removeFirst(ink.count - 24) }
+        clickMonitor = clickMonitor ?? NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
+            self?.tick(at: Displays.pointer)
+        }
+    }
+
+    private var clickMonitor: Any?
+
+    deinit { clickMonitor.map(NSEvent.removeMonitor) }
+
+    /// He clicked a mark, so he did that step: it goes and the others stay.
+    func tick(at p: CGPoint) {
+        if ink.contains(where: { $0.rect.contains(p) }) { ink.removeAll { $0.rect.contains(p) } }
     }
 
     /// `clear`, and Esc: every drawing goes at once.
@@ -298,7 +304,7 @@ public final class BuddyModel: ObservableObject {
 
     /// Guide: fly to a target and stay there for `hold` seconds. The user's
     /// real pointer never moves: only the overlay does.
-    public func point(to target: CGPoint, hold: Double = BuddyModel.guideInkSeconds) {
+    public func point(to target: CGPoint, hold: Double = BuddyModel.guideHoldSeconds) {
         guard companion else { return }
         fly(to: target)
         holdUntil = Self.now + hold + (flight?.duration ?? 0)
@@ -342,6 +348,14 @@ public final class BuddyModel: ObservableObject {
     }
 
     public func clickRipple(at p: CGPoint) { ripple = (p, Self.now) }
+
+    /// Brackets close on what an action is about to press; one at a time, a small target gets a box worth looking at.
+    public func lockOn(_ target: CGRect) {
+        let r = target.insetBy(dx: min(0, (target.width - 28) / 2), dy: min(0, (target.height - 28) / 2))
+        ink.removeAll { $0.shape == "lock" }
+        draw(.init(shape: "lock", rect: r, color: Theme.Palette.canopy, until: Self.now + Self.lockSeconds, fade: 0.25))
+    }
+    static let lockSeconds = 0.7
 
     // MARK: - Frame step
 
@@ -446,6 +460,10 @@ public final class BuddyModel: ObservableObject {
         }
         if let b = bubble, b.expired(at: t) { bubble = nil }
         if let c = confirm, !c.auto, c.remaining(at: t) <= 0 { notDone(at: t) }  // time-out means no
+        if let c = confirm, !c.auto, !c.cuedAgain, t - c.start >= Self.cueAgainAfter {  // once more, in case he missed it
+            confirm?.cuedAgain = true
+            chime()
+        }
         if ink.contains(where: { $0.until < t }) { ink.removeAll { $0.until < t } }
         if let h = holdUntil, t >= h { holdUntil = nil; velocity = .zero }
         if let r = ripple, t - r.time > 0.6 { ripple = nil }

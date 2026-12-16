@@ -3,7 +3,7 @@
 import math
 
 from ..brain.app_hints import app_hints
-from . import listen
+from . import listen, side
 
 NO_EARS = "Freefall can't hear you. Turn on Dictation and allow Speech Recognition for Freefall in System Settings."
 
@@ -53,7 +53,7 @@ async def on_ax_menu(s, d, kind):
 
 async def on_input_text_append(s, d, kind):
     s.request_pointer = _point(d.get("pointer"))
-    await s.start(d["text"], asked=await s.asked(d))
+    await s.ears.typed(d["text"], await s.asked(d))
 
 
 async def on_client_state(s, d, kind):
@@ -72,7 +72,7 @@ async def on_client_state(s, d, kind):
 
 async def on_computer_command_results(s, d, kind):
     for r in d["results"]:
-        if r["cmd_id"] == getattr(s, "cmd_id", None):
+        if r["cmd_id"] == getattr(s, "cmd_id", None) or str(r["cmd_id"]).startswith(side.PREFIX):
             s.resolve(r["cmd_id"], r)
 
 

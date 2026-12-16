@@ -20,9 +20,11 @@ GIVE_UP_S = 20.0  # bumps this long and the task ends
 TALK_S = 4.0  # he is talking: his words are judged before the pause goes on, at most this long after the last one
 FRESH_S = 600.0  # "continue" takes up a task that ended less than this long ago
 POLL_S = 0.1
+LOOK_AFTER_S = 0.1  # the screen as it was this long after his last touch is fresh enough to go on from
 PAUSED = "Paused while you use the Mac"
 BACK = "He used the Mac himself for a moment; look again before the next step."
 MAYBE = " The step {} was cut off when he took over: check the screen, it may have happened."
+REPLACED = "The step {} was cut off when he asked for something new: check the screen, it may have happened."
 GO_ON = "He asked you to go on with this task; the steps already done are listed, do not repeat them."
 WAITS = "Paused. Say continue to go on."  # also the label: the Mac shows at most 40 characters
 NOTHING = {"go on": "There is nothing to continue.", "again": "There is nothing to try again."}
@@ -78,6 +80,7 @@ class Resume:
         self.waiter: asyncio.Task | None = None
         self.going: tuple[Cut, str] | None = None  # the cut task being started again, and what Claude is told
         self.last: str | None = None  # his last request, for "try again"
+        self.maybe: str | None = None  # the step a new request cut off on its way; the next planned task is told
 
     # ------------------------------------------------------------- called by the session
     def begin(self, brain, task, ran) -> None:
@@ -86,6 +89,9 @@ class Resume:
         if going is None:
             self._calm()
             self.cut = None
+            if self.maybe:
+                brain.feedback.append(REPLACED.format(self.maybe))
+            self.maybe = None
         else:
             cut, note = going
             gone = f" The app he was in, {cut.app}, is not in front now; it may have closed." if cut.app != self._front() else ""
@@ -94,13 +100,16 @@ class Resume:
 
     def ended(self, key: int, problem) -> None:
         """A task ran to its end: a task that did not finish can be taken up again."""
-        live = self.active
+        live, self.maybe = self.active, None
         if live and live.key == key:
             self.active, self.cut = None, self._cut(live) if problem else None
 
     def cut_short(self, key, replace: bool) -> None:
         """`Session.stop`: for good, the task can be taken up again; a new request replacing it just drops it."""
-        live = self.active
+        live, s = self.active, self.s
+        self.maybe = s.posting if replace else None  # read now: the step is forgotten once its task is cancelled
+        if s.claude_ask and s.claude_ask.ended is None and not replace:  # "no, the other one" can still join it
+            s.claude_ask.ended, s.claude_ask.status = self.now(), "stopped"
         if not replace:
             self._calm()
         if live and live.key == key:
@@ -175,7 +184,7 @@ class Resume:
 
     async def _back(self) -> None:
         try:
-            await self._take_up(self.cut, BACK)
+            await self._take_up(self.cut, BACK, self.now() - self.pause.last - LOOK_AFTER_S)
         except (ValueError, ProviderError) as exc:  # a mode that is gone, no Claude to ask
             await self.s.emit("error", code="resume", message=f"I could not go on: {exc}"[:300])
             await self.s.label("Listening")
@@ -212,11 +221,11 @@ class Resume:
             await s.stop(False, replace=True)
         return await s.start(self.last)
 
-    async def _take_up(self, cut: Cut, note: str) -> dict:
+    async def _take_up(self, cut: Cut, note: str, looked_s: float = 0.0) -> dict:
         s = self.s
         self._calm()
         self.going = cut, note
-        s.fresh_after = s.clock.now()  # a fresh look at the screen
+        s.fresh_after = s.clock.now() - looked_s  # a fresh look at the screen; a bump's resume takes one from just after his last touch
         try:
             return await s.start(cut.text, key=cut.key, ran=cut.ran)
         finally:

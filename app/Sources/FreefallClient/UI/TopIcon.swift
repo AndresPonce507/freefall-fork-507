@@ -119,7 +119,7 @@ struct TopIcon: View {
                     CountdownPill(summary: c.summary, remaining: c.remaining(at: time), onStop: { model.tapConfirm(false) })
                         .background(frameReader)
                 } else if let c = model.confirm {
-                    ConfirmPill(summary: c.summary, remaining: c.remaining(at: time), total: c.total, hovering: c.hoverStart != nil,
+                    ConfirmPill(summary: c.summary, detail: c.detail, remaining: c.remaining(at: time), total: c.total, hovering: c.hoverStart != nil,
                                 onApprove: { model.tapConfirm(true) }, onCancel: { model.tapConfirm(false) })
                         .onHover { model.hoverConfirm($0) }
                         .background(frameReader)

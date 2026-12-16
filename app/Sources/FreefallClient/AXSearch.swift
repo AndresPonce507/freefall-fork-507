@@ -143,7 +143,7 @@ public enum AXSearch {
 enum AXSlot: String, CaseIterable {
     case role = "AXRole", subrole = "AXSubrole", title = "AXTitle", label = "AXDescription", identifier = "AXIdentifier"
     case value = "AXValue", placeholder = "AXPlaceholderValue", position = "AXPosition", size = "AXSize"
-    case enabled = "AXEnabled", children = "AXChildren"
+    case enabled = "AXEnabled", children = "AXChildren", visibleRows = "AXVisibleRows", visibleChildren = "AXVisibleChildren"
 }
 
 enum AXBatch {
@@ -186,10 +186,15 @@ struct AXReading<Node> {
         placeholder = text(.placeholder)
         value = text(.value)
         enabled = (by[.enabled] as? Bool) ?? true
-        children = (by[.children] as? [Any])?.compactMap(node) ?? []
+        // A long list answers with the rows on screen when the app can say; else every child is read, as before.
+        let sets = Self.listRoles.contains(role) ? [by[.visibleRows], by[.visibleChildren]] : []
+        let shown = sets.compactMap { ($0 as? [Any])?.compactMap(node) }.first { !$0.isEmpty }
+        children = shown ?? (by[.children] as? [Any])?.compactMap(node) ?? []
         var p = CGPoint.zero, sz = CGSize.zero
         if Self.decode(by[.position], .cgPoint, &p), Self.decode(by[.size], .cgSize, &sz) { frame = CGRect(origin: p, size: sz) }
     }
+
+    private static var listRoles: Set<String> { ["AXTable", "AXOutline", "AXList"] }
 
     var isNamed: Bool { [title, label, identifier, placeholder, value].contains { !$0.isEmpty } }
 

@@ -461,7 +461,7 @@ def test_a_scroll_that_says_it_is_at_the_end_tells_the_brain_so():
 
         def validate_mode(self, mode): pass
 
-        async def label(self, text): pass
+        async def label(self, text, detail=None): pass
 
         async def emit(self, *a, **k): pass
 
@@ -472,3 +472,8 @@ def test_a_scroll_that_says_it_is_at_the_end_tells_the_brain_so():
     wire.clock, wire.ring = clock, ring
     res = asyncio.run(WireSink(wire).execute(parse_line("scroll 10 10 0 400"), ring.newest()))
     assert res.error is None and res.answer == "Already at the bottom"
+
+
+def test_a_press_on_a_name_that_binds_nothing_is_not_saved():
+    t = tbl(el(1, "Reply"), el(2, "Fed holds rates", role="AXStaticText"))
+    assert [steps.repeatable(parse_line(f"press #{n}", elements=t), t) for n in (1, 2)] == ['press "Reply"', None]

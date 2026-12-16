@@ -84,7 +84,11 @@ extension ClientSession {
     func onTaskUpdated(_ env: Envelope) {
         if let t = try? env.payload(TaskUpdated.self) {
             yielding.task(t.task_id, state: t.state)
-            if t.state == "done", !t.ignored, overlay?.model.state != .error { overlay?.model.set(state: .done) }
+            let note = cues.task(t.task_id, state: t.ignored ? "ignored" : t.state)
+            if t.state == "done", !t.ignored, overlay?.model.state != .error {
+                overlay?.model.set(state: .done)
+                if let note { tones(note) }
+            }
             events.task(t)
         }
     }
@@ -105,6 +109,11 @@ extension ClientSession {
         if let e = try? env.payload(ErrorEvent.self) {
             overlay?.model.showError("Needs attention")  // the pill is a few letters; the sentence goes in the bubble
             overlay?.model.say(e.message)
+            if !stopped {  // after his Stop nothing sounds: it did not fail, he ended it
+                let cue = cues.failure(e, voice: speaker != nil)
+                if let line = cue.say { speaker?.speak(line) }
+                if let tone = cue.tone { tones(tone) }
+            }
             events.error(e)
         }
     }
@@ -118,7 +127,8 @@ extension ClientSession {
                 speaker?.stop()  // an earlier line would keep the microphone deaf through the count
                 speaker?.speak(words)
             }
-            o.model.requestConfirm(id: r.confirm_id, summary: r.summary, countdown: r.countdown_s, auto: r.auto == true)
+            o.model.chime = Earcons.chime
+            o.model.requestConfirm(id: r.confirm_id, summary: r.summary, countdown: r.countdown_s, auto: r.auto == true, detail: r.detail ?? "")
         } else {
             let ok = config.autoConfirm ?? false
             events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")
@@ -141,7 +151,7 @@ extension ClientSession {
     /// A `say` line: the bubble and the voice.
     func say(_ text: String) {
         overlay?.model.say(text)
-        if !stopped { speaker?.speak(text) }
+        if !stopped { speaker?.speak(text); cues.spoke() }
         events.say(text)
     }
 }

@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-from ..elements import ElementTable
+from ..elements import EDITABLE, ElementTable
 from .words import norm, words_of
 
 RETURN, SHIFT_RETURN = frozenset({"return"}), frozenset({"return", "shift"})
@@ -18,6 +18,8 @@ LIST_APPS = frozenset({"reminders", "recordatorios", "calendar", "calendario"}) 
 PEOPLE_APPS = frozenset({"mail", "messages", "mensajes"})  # Return in To/Cc makes the recipient
 MAIL_PAGES = frozenset({"gmail", "outlook"})
 RECIPIENTS = frozenset({"to", "cc", "bcc", "para"})
+ADDRESS_BOXES = frozenset({"address", "url", "omnibox", "location", "direccion"})  # an address bar opens what is typed: it keeps asking
+POPUP_ROWS = frozenset({"AXRow", "AXCell", "AXStaticText", "AXMenuItem"})  # what a search box's suggestion list is made of
 FINDER_FIELDS = frozenset({"AXRow", "AXCell", "AXStaticText", "AXTextField"})  # Return renames; the client lists no sheet, only its buttons
 
 
@@ -41,3 +43,18 @@ def free_return(f: dict, keys: set[str], app: str, table: ElementTable, calm: Ca
     if app in PEOPLE_APPS:
         return quiet and role in ("AXTextField", "AXComboBox") and bool(names & RECIPIENTS)
     return quiet and app == "finder" and role in FINDER_FIELDS
+
+
+def _holds(outer: dict, inner: dict) -> bool:
+    return outer["x"] <= inner["x"] and inner["x"] + inner["w"] <= outer["x"] + outer["w"] and outer["y"] <= inner["y"] and inner["y"] + inner["h"] <= outer["y"] + outer["h"]
+
+
+def aside_search(focus: dict, box: dict, quiet: Callable[[dict], bool]) -> bool:
+    """After Return in the search `box`, the newest list puts the cursor in `focus`: the page holding the box, or one of the box's own
+    suggestion rows (under it, inside its width, within 8 box heights). Any text box, address bar or unquiet name is another place."""
+    role = focus.get("role")
+    if role in EDITABLE or not quiet(focus) or ADDRESS_BOXES & words_of([v for k in ("title", "label", "placeholder", "id") if isinstance(v := box.get(k), str)]):
+        return False
+    below = focus["y"] - box["y"] - box["h"]
+    return (role == "AXWebArea" and _holds(focus, box)) or (role in POPUP_ROWS and -2 <= below <= 8 * box["h"] and box["x"] - 4 <= focus["x"]
+                                   and focus["x"] + focus["w"] <= box["x"] + box["w"] + 4)

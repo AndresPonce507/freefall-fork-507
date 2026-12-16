@@ -7,6 +7,7 @@ from freefall.commands import (
     VERB_ALIASES,
     LineParser,
     Rejected,
+    closed_name,
     describe_command,
     grid_to_frame,
     parse_all,
@@ -67,3 +68,8 @@ def test_click_takes_a_name():
     assert read('click 5 6 "x\u200by"') == MSG
     assert read('Click the "Apply" button') is None
     assert '"Send"' in describe_command(parse_line('click 5 6 "Send"'))  # the countdown pill says what is clicked
+
+
+def test_a_named_line_is_whole_at_its_closing_quote_and_no_other_line_is():
+    whole, cut = ('open "Safari"', 'press checkbox "Bluetooth"', 'find file "tax"', 'menu "File > Open"'), ('open "Safa', 'open "A" "B"', 'say "Hi"', 'type "ab"', 'wait for "Done" 5')
+    assert all(map(closed_name, whole)) and not any(map(closed_name, cut))

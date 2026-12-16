@@ -157,18 +157,6 @@ public struct AXNode: CustomStringConvertible {
                                 frame: { $0.frame }, children: { $0.children })
     }
 
-    /// Depth-first search, bounded so a huge tree cannot stall the executor.
-    public func first(maxNodes: Int = 4000, where match: (AXNode) -> Bool) -> AXNode? {
-        var stack = [self]
-        var seen = 0
-        while let n = stack.popLast(), seen < maxNodes {
-            seen += 1
-            if match(n) { return n }
-            stack.append(contentsOf: n.children.reversed())
-        }
-        return nil
-    }
-
     public static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
     public static let pressRoles: Set<String> = [
         "AXButton", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXMenuButton", "AXPopUpButton",

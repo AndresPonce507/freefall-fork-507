@@ -396,6 +396,7 @@
         "confirm_id": {"type": "string"},
         "cmd_id": {"type": ["string", "null"]},
         "summary": {"type": "string"},
+        "detail": {"type": "string", "description": "Who it goes to and the first words he wrote: drawn on the card, never spoken, kept or announced."},
         "countdown_s": {"type": "number"},
         "auto": {"type": "boolean"}
       },

@@ -12,6 +12,7 @@ from pathlib import Path
 from . import __version__
 from .config import Config, ConfigError, load_config, split_spec
 from .issues_cli import register as register_issues
+from .memory_cli import register as register_memory
 
 
 # --------------------------------------------------------------------- helpers
@@ -504,6 +505,7 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("run", nargs="?", default="runs", help="run file or runs/ directory (latest)")
     rp.set_defaults(func=cmd_replay)
     register_issues(sub)
+    register_memory(sub)
     b = sub.add_parser("bench", help="measure capture and provider latency")
     common(b)
     b.add_argument("-n", type=int, default=10)

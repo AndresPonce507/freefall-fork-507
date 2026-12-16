@@ -52,6 +52,8 @@ public enum Command: Equatable, Sendable {
     case findFile(name: String)
     /// `menu "File > Export as PDF…"`: press a menu item by its path.
     case menuRun(spec: String)
+    /// `select "text"` / `select last "text"`: pick that text in the focused field; only a single match, or only the end of the field when `last`. Moves no input.
+    case selectText(text: String, last: Bool)
     /// Guide: fly the pointer overlay to a place and show a label. Never acts.
     case pointAt(x: Int, y: Int, label: String)
     case pointElement(n: Int, label: String)
@@ -113,6 +115,7 @@ public enum Command: Equatable, Sendable {
         case .open: return "open"
         case .findFile: return "find"
         case .menuRun: return "menu"
+        case .selectText: return "select"
         case .pointAt, .pointElement: return "point"
         case .circle: return "circle"
         case .arrow: return "arrow"
@@ -174,7 +177,7 @@ public enum CommandParser {
         "inspect": readInspect, "press": readPress, "focus": element, "hold": readHold, "release": readHold,
         "wait": readWait, "task": readTask, "point": readPoint, "ink": readInk,
         "circle": readShape, "arrow": readShape, "highlight": readShape, "clear": readClear,
-        "type": readType, "find": readReach, "menu": readReach,
+        "type": readType, "find": readReach, "menu": readReach, "select": readReach,
         "say": text { .say(text: $0) }, "done": text { .done(text: $0) }, "note": text { .note(text: $0) },
         "open": text({ .open(target: $0) }, problem: openProblem),
     ]

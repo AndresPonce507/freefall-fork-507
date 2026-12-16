@@ -94,12 +94,15 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
     public var countdown_s: Double
     /// true: running out means yes (a countdown he can stop); absent or false: it means no.
     public var auto: Bool?
-    public init(confirmID: String, cmdID: String?, summary: String, countdown: Double, auto: Bool? = nil) {
+    /// Who it goes to and the first words of what he wrote: shown on the card only, never spoken.
+    public var detail: String?
+    public init(confirmID: String, cmdID: String?, summary: String, countdown: Double, auto: Bool? = nil, detail: String? = nil) {
         self.confirm_id = confirmID
         self.cmd_id = cmdID
         self.summary = summary
         self.countdown_s = countdown
         self.auto = auto
+        self.detail = detail
     }
 }
 

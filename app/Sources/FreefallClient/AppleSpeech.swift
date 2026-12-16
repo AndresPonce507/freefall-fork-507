@@ -264,15 +264,18 @@ final class AppleEar: Ear, @unchecked Sendable {
             guard session === s else { return }
             let before = utterance.text
             let text = words.map(\.text).joined().trimmingCharacters(in: .whitespaces)
-            lastEnd = max(lastEnd, words.map(\.end).max() ?? 0)
+            let moved = max(lastEnd, words.map(\.end).max() ?? 0) - lastEnd
+            lastEnd += moved
             if final && text.isEmpty { return }
             if final { scores += words.compactMap(\.confidence) }
             let now = ProcessInfo.processInfo.systemUptime
-            utterance.hear(text, final: final, at: now)
+            let adds = utterance.hear(text, final: final, at: now, audioMoved: moved)
             guard utterance.text != before else { return }
-            changed = now
-            if let since = note.since { note = HoldNote(seconds: note.seconds + now - since, came: true) }  // the words came while it was held
-            arm(after: utterance.quiet)
+            if adds {
+                changed = now
+                if let since = note.since { note = HoldNote(seconds: note.seconds + now - since, came: true) }  // the words came while it was held
+            }
+            arm(after: utterance.wait(at: now))
             post(utterance.text, false)
         }
     }

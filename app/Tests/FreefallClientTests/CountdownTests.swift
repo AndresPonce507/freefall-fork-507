@@ -46,7 +46,7 @@ import Testing
         let r = Rig()
         r.ask("w", auto: false, countdown: 3)
         r.run(3.5)
-        #expect(r.replies == ["w false"] && r.voice.spoken.isEmpty)
+        #expect(r.replies == ["w false"] && r.voice.spoken.count == 1)  // said once, and no answer means No
         r.ask("z", countdown: 0)  // auto with no time is not a countdown
         r.run(1.5)
         #expect(r.replies == ["w false", "z false"])

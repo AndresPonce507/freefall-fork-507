@@ -9,7 +9,19 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import Brain
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import (
+    COORD_VERBS,
+    ELEMENT_REF_VERBS,
+    GUIDE_VERBS,
+    MUTATING,
+    Command,
+    describe_command,
+    element_name,
+    element_text,
+    parse_line,
+    quote,
+)
+from ..elements import TEXT_ROLES
 from ..issues_clean import scrub
 from ..safety.gate import SafetyGate
 from ..safety.words import AUTO, words_of
@@ -97,6 +109,32 @@ AUTO_SLACK_S = 6  # the app gives up after 9 s in all (BuddyModel.runCountdown);
 ASKED = AUTO | {"reply", "respond", "responder", "responde"}  # what a request of his says when it asks for a send or a delete
 NO_ANSWER = "I didn't do it, because you didn't answer."
 NOT_SHOWN = "I didn't do it, because the countdown never finished on your screen."
+CLICK_YES = "Click Yes on the screen."
+CARD_CHARS = 60
+counting: set[str] = set()  # the questions that are countdowns: they have no Yes to click
+
+
+def question(cmd, app) -> str:
+    """What the card asks in plain words: the button named, in which app."""
+    what = element_text(cmd) if cmd.verb == "el_press" else ""
+    return (f"Press the {what}" if what else describe_command(cmd)) + (f" in {app[:40]}" if app else "")
+
+
+def card_detail(table) -> str:
+    """Card only, never spoken or kept: who it goes to (a To field, else the window's title) and the first words of what he wrote."""
+    if table is None:
+        return ""
+    els = table.elements.values()
+    to = next((e["value"] for e in els if e.get("value") and element_name(e).strip(" :").lower() == "to"), table.title)
+    draft = next((e["value"] for e in els if e.get("focused") and e["role"] in TEXT_ROLES and e.get("value")), "")
+    return " · ".join(x for x in (" ".join(to.split())[:CARD_CHARS], f'"{" ".join(draft.split())[:CARD_CHARS]}"' if draft else "") if x)
+
+
+def step_of(cmd):
+    """The verb of a step and the words it would type (None for any step that types nothing)."""
+    named = cmd.args.get("named")
+    verb, text = (named.verb, named.text) if named else (cmd.verb, cmd.args.get("text"))
+    return verb, (text or "" if verb in ("type", "el_type") else None)
 
 
 class WireGate(SafetyGate):
@@ -120,22 +158,32 @@ class WireGate(SafetyGate):
         key = uuid.uuid4().hex
         auto = verdict.auto and self.asked_for()
         await s.label("Waiting for you")
-        approved = await s.request(
-            key,
-            "confirm.request",
-            AUTO_S + AUTO_SLACK_S if auto else ASK_S,
-            confirm_id=key,
-            cmd_id=s.cmd_id,
-            summary=describe_command(cmd) + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
-            countdown_s=AUTO_S if auto else ASK_S,
-            **({"auto": True} if auto else {}),
-        )
+        extra = {"auto": True} if auto else {}
+        if detail := card_detail(s.elements.latest):
+            extra["detail"] = detail
+        counting.update({key} if auto else ())
+        asked_t = s.clock.now()
+        try:
+            approved = await s.request(
+                key,
+                "confirm.request",
+                AUTO_S + AUTO_SLACK_S if auto else ASK_S,
+                confirm_id=key,
+                cmd_id=s.cmd_id,
+                summary=question(cmd, None if auto else s.front) + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
+                countdown_s=AUTO_S if auto else ASK_S,
+                **extra,
+            )
+        finally:
+            counting.discard(key)
+        if approved is False:  # his No, or a key of his that ended it: not a problem, but the run record says it happened
+            self.said_no(cmd, verdict.reason, s.clock.now() - asked_t)
         if approved == "not_shown":  # his screen could not show it: a no that is ours to fix, so it is listed
             self.tell("not_shown", cmd, verdict.reason)
         if approved is None:
             self.tell("no_answer", cmd, verdict.reason)
             await s.emit("say", text=NOT_SHOWN if auto else NO_ANSWER)
-        await s.label("Working")
+        await s.label("Working", step_detail(cmd))
         return approved is True
 
     def asked_for(self):
@@ -146,14 +194,19 @@ class WireGate(SafetyGate):
 
     def tell(self, kind, cmd, reason):
         """One event for the list of what failed (issues.py); it never changes what the request does."""
-        named = cmd.args.get("named")
-        verb, text = (named.verb, named.text) if named else (cmd.verb, cmd.args.get("text"))
-        typed = text or "" if verb in ("type", "el_type") else None  # what it would type; None for any other step
+        typed = step_of(cmd)[1]  # what it would type; None for any other step
         if (log := self.s.telemetry) is None:
             return
         with contextlib.suppress(Exception):  # the step is named (never its typed text) so the entry says what was refused
             log.event("refusal", kind=kind, reason=scrub(f"{describe_command(cmd)}: {reason or 'no reason given'}", typed or ""),
                       typing=typed is not None)
+
+    def said_no(self, cmd, reason, stood):
+        """One event: the step's verb, the guard's reason and how long the question stood; never the words it would type."""
+        verb, typed = step_of(cmd)
+        if (log := self.s.telemetry) is not None:
+            with contextlib.suppress(Exception):
+                log.event("answered_no", verb=verb, reason=scrub(reason or "no reason given", typed or ""), stood_s=round(stood, 2))
 
     async def finalize(self, cmd, v):
         s = self.s
@@ -194,6 +247,16 @@ def looked(cmd, seen: dict) -> dict[str, str]:
 def field_of(cmd, seen: dict) -> dict[str, str] | None:
     """The field a `type` went into, as the client saw it: its names and whether it then held the text (yes, no, unknown), never the text."""
     return {k: str(seen[k])[:80] for k in ("role", "title", "label", "id", "exact") if k in seen} if cmd.verb in ("type", "el_type") else None
+
+
+DOING = {"press": "Pressing", "el_press": "Pressing", "click": "Clicking", "type": "Typing", "el_type": "Typing in", "el_focus": "Going to",
+         "scroll": "Scrolling", "open": "Opening", "menu": "Choosing", "find": "Finding", "select": "Selecting", "drag": "Dragging"}
+
+
+def step_detail(cmd) -> str:
+    """What the capsule says a step does, in plain words, and the element it aims at; never the text of a type. Other steps show nothing."""
+    name = cmd.args.get("name")
+    return f"{DOING[cmd.verb]} {element_text(cmd) or (quote(name) if name else '')}".strip() if cmd.verb in DOING else ""
 
 
 def scripted(spec: str | None) -> bool:
@@ -252,7 +315,7 @@ class WireSink(Executor):
                 return ExecResult(cmd, error="no element table")
             # The client resolves #N in this table and re-reads the element.
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
-        await s.label("Working")
+        await s.label("Working", step_detail(cmd))
         s.posting = cmd.raw
         try:
             reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])

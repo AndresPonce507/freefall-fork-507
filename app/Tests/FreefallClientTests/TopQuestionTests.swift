@@ -13,7 +13,7 @@ import Testing
 
     @Test func theQuestionEndsWithAQuestionMarkOffersNoAndYesAndNeverPromisesItWillHappenByItself() {
         let w = ConfirmPill.words(summary: "Press Send in Mail to Maria Lopez.")
-        #expect(w.shown == "Press Send in Mail to Maria Lopez?" && w.spoken.hasSuffix("?"))
+        #expect(w.shown == "Press Send in Mail to Maria Lopez?" && w.spoken.contains("Click Yes"))
         #expect([w.no, w.yes] == ["No", "Yes"])
         for text in [w.shown, w.spoken] {
             #expect(!text.contains(" in 10") && !text.localizedCaseInsensitiveContains("second") && !text.localizedCaseInsensitiveContains("automatic"))

@@ -12,7 +12,7 @@ from dataclasses import replace
 
 from .. import instant, reflex
 from . import listen
-from .early import words
+from .early import open_ended, words
 
 MAX_JOINED = 2
 MIN_BEFORE = 3  # words of his own sentence before an overheard command
@@ -38,7 +38,6 @@ _NOT_HIS = _set(  # a word that makes the command only a mention: "don't scroll 
 _SUBJECTS = _set(  # a short sentence that begins like this is not a noun that goes on from a request
     "i you we it he she they that this there what why how do did does is are was can could would should yes no not don let just so well oh ok okay um uh hey thanks please maybe actually"
 )
-_OPEN_END = re.compile(r"\b(?:to|the|a|an|my|of|how|me|where|and|in|on|at|for|with|say|saying|tell|ask|that|called|named|about|y|que|de|en|con|para)$", re.IGNORECASE)
 _STARTS = re.compile(r"(?:and|then|to|with|in|on|at|for|saying|that|also|about|y|que|con|en|para|diciendo)\b", re.IGNORECASE)
 
 
@@ -54,7 +53,7 @@ def points_back(heard: tuple[str, ...]) -> bool:
 
 
 def unfinished(text: str) -> bool:
-    return _OPEN_END.search(text.strip(" .,!?")) is not None or listen.cut_off(text)
+    return open_ended(text) or listen.cut_off(text)
 
 
 def continues(said: str) -> bool:

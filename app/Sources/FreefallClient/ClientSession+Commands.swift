@@ -56,6 +56,7 @@ extension ClientSession {
         }
         let run = { [weak self] in
             guard let self, self.generation == ticket else { return }
+            self.lockOn(command, at: target)
             if case .open = command { backend.openStop.arm() }
             self.work.async {
                 guard self.generation == ticket else { return }
@@ -96,8 +97,10 @@ extension ClientSession {
         let mapping = latest
         let inFront = config.targetApp == nil ? front.currentApp()?.pid : nil
         let mayMove = front.isOnlyOne(entry, n: ref.n, table: ref.table)
+        let seen = entry.snapshot.visible ?? entry.snapshot.frame
         let run = { [weak self] in
             guard let self, self.generation == ticket else { return }
+            if !command.isShow, seen.count == 4 { self.lockOn(CGRect(x: seen[0], y: seen[1], width: seen[2], height: seen[3])) }
             self.work.async {
                 guard self.generation == ticket else { return }
                 let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping, front: inFront,
@@ -123,8 +126,10 @@ extension ClientSession {
         guard case .pressElement = command else { return refuse("bad_command: a word read off the screen can only be pressed") }
         if history.isStale(seq: word.seq, now: clock.now(), point: (word.x, word.y)) { return refuse("stale_target") }
         let click = Command.click(x: word.x, y: word.y, button: .left, count: 1)
+        let g = word.mapping.toGlobal(Double(word.x), Double(word.y))
         let run = { [weak self] in
             guard let self, self.generation == ticket else { return }
+            self.lockOn(CGRect(x: g.x, y: g.y, width: 0, height: 0))
             self.work.async {
                 let front = backend.frontmostPID()
                 let why = front != word.pid && front != backend.ownPID ? "the app is no longer in front"
@@ -134,8 +139,16 @@ extension ClientSession {
                 DispatchQueue.main.async { if self.generation == ticket { self.finish(cmd, out) } }
             }
         }
-        let g = word.mapping.toGlobal(Double(word.x), Double(word.y))
         if let o = overlay, config.flyBeforeActing { o.model.fly(to: CGPoint(x: g.x, y: g.y)) { run() } } else { run() }
+    }
+
+    /// Brackets close on the place an action fires, from the element's own frame or the point it clicks.
+    private func lockOn(_ target: CGRect) { overlay?.model.lockOn(target) }
+
+    /// A scroll presses nothing: no brackets.
+    private func lockOn(_ command: Command, at point: CGPoint?) {
+        if case .scroll = command { return }
+        if let p = point { lockOn(CGRect(x: p.x, y: p.y, width: 0, height: 0)) }
     }
 
     func commandResult(_ cmd: WireCommand, _ out: ExecOutcome) -> CommandResult {

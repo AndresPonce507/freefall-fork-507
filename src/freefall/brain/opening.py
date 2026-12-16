@@ -46,7 +46,10 @@ def opening(
     """`ran`: lines that already ran for these words. `look`: he asked to see the picture.
     `frames`: the frames to send when a picture goes out (default: `frame`)."""
     read = settle.asks_to_read(task)  # a read-out needs the picture and the full texts
-    show = settle.wants_image(table, frame, guide=guide, look=look or read)
+    full = read or settle.composes(task)  # a reply answers the whole message on screen
+    lines = table.lines(space, read=True) if table and full else []
+    crowded = bool(lines) and lines[-1].startswith("(texts left out")  # long texts took the room: the picture carries the places
+    show = settle.wants_image(table, frame, guide=guide, look=look or read or settle.spatial(task) or crowded, app=app)
     named = is_named(not show, guide)
     facts = {
         "task": task,
@@ -72,7 +75,7 @@ def opening(
     # A numbered list stays whenever the answer may use the numbers: a picture, a pointer, a repair (the feedback
     # tells him to press #N), Windows. A turn that only names things gets the names alone.
     bare = named and not feedback
-    sent = build_context(**facts, elements=table.lines(space, read=read, bare=bare) if table else None, bare=bare, task_last=True)
-    record = build_context(**facts, elements=table.lines(space, read=read) if table else None)  # the order and shape its readers look for
+    sent = build_context(**facts, elements=table.lines(space, read=full, bare=bare, pointer=cursor_px) if table else None, bare=bare, task_last=True)
+    record = build_context(**facts, elements=table.lines(space, read=read, pointer=cursor_px) if table else None)  # the order and shape its readers look for
     prompt = system_prompt(space, pointer=pointer, elements=bool(table), guide=guide, named=not show)
     return [Message("system", prompt), Message("user", sent, record, bare)], [*((frames or [frame]) if show else []), *extra_images]

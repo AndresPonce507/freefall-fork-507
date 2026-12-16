@@ -36,6 +36,12 @@ def same_words(text: str) -> str:
     return " ".join(FILLERS.sub(" ", text.lower()).split())
 
 
+def shortcut_wrong(words: str, since: float, stopped: bool, same_screen: bool) -> bool:
+    """He corrected or stopped the shortcut that ran `since` seconds ago, or asked for it again with the screen where it was."""
+    fix = stopped or CORRECTED.match(words) is not None
+    return (fix and since <= FIX_S) or (same_screen and since <= AGAIN_S)
+
+
 def changes(f) -> list | None:
     """The `[x, y, w, h]` boxes a frame says changed, [] when none, None when it does not say."""
     rects = f.meta.get("changed_rects") or None  # [] beside a changed_rect is not "unchanged"

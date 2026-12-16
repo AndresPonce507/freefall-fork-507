@@ -155,16 +155,18 @@ struct StopButton: View {
 /// The question in the top capsule: a quiet countdown ring, the question, No and Yes. The ring running out means no.
 public struct ConfirmPill: View {
     public let summary: String
+    public var detail = ""
     public let remaining: Double
     public let total: Double
     public var hovering = false
     public var onApprove: () -> Void
     public var onCancel: () -> Void
 
-    public init(summary: String, remaining: Double, total: Double, hovering: Bool = false,
+    public init(summary: String, detail: String = "", remaining: Double, total: Double, hovering: Bool = false,
                 onApprove: @escaping () -> Void, onCancel: @escaping () -> Void)
     {
         self.summary = summary
+        self.detail = detail
         self.remaining = remaining
         self.total = total
         self.hovering = hovering
@@ -175,7 +177,7 @@ public struct ConfirmPill: View {
     /// Every word he reads or hears: a plain question with two answers, never a promise that it happens by itself.
     public static func words(summary: String) -> (shown: String, spoken: String, no: String, yes: String) {
         let q = summary.trimmingCharacters(in: CharacterSet(charactersIn: " .?!")) + "?"
-        return (q, "Freefall asks: \(q)", "No", "Yes")
+        return (q, "Freefall asks: \(q) Click Yes to allow it.", "No", "Yes")
     }
 
     /// Escape says no; Yes has no key at all, so a stray Return can never approve.
@@ -198,10 +200,14 @@ public struct ConfirmPill: View {
             }
             .frame(width: 22, height: 22)
             .accessibilityHidden(true)
-            Text(w.shown).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink)
-                .lineLimit(4)
-                .frame(width: Self.width(of: w.shown), alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(w.shown).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(4)
+                if !detail.isEmpty {
+                    Text(detail).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink.opacity(0.6)).lineLimit(2)
+                }
+            }
+            .frame(width: max(Self.width(of: w.shown), detail.isEmpty ? 0 : Self.width(of: detail)), alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
             Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
             Button(w.no, action: onCancel)
                 .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))

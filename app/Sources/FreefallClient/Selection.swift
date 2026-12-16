@@ -25,11 +25,12 @@ public enum Selection {
         "selección", "resaltado", "resaltada", "resaltados", "resaltadas", "marqué",
     ]
     static let clipboardWords: Set<String> = ["copied", "clipboard", "copié", "copiado", "copiada", "copiados", "copiadas", "portapapeles"]
-    /// Commands that act on the thing and need no text: "paste what I copied", "delete the selected emails".
+    /// Commands that act on the thing and need no text: "paste what I copied", "delete the selected emails", "click this".
     static let chores: Set<String> = [
         "paste", "pasted", "clear", "empty", "history", "copy", "cut", "delete", "remove", "open", "move", "drag", "close", "archive", "trash",
         "pega", "pégalo", "pégala", "pegar", "pegue", "borra", "borrar", "elimina", "limpia", "vacía", "vacia", "historial",
         "copia", "copiar", "corta", "cortar", "abre", "abrir", "mueve", "mover", "arrastra", "cierra", "archiva",
+        "click", "press", "tap", "scroll", "play", "select", "clic", "pulsa", "toca", "desplaza", "reproduce", "selecciona",
     ]
     /// Words that work on the text itself; one before a chore still asks: "translate what I copied and paste it".
     static let onText: Set<String> = [
@@ -39,10 +40,6 @@ public enum Selection {
         "busca", "acorta", "simplifica", "parafrasea",
     ]
     static let thisWords: Set<String> = ["this", "esto"]
-    static let onThis: Set<String> = [
-        "translate", "summarize", "summarise", "rewrite", "explain", "put", "search", "look",
-        "traduce", "resume", "reescribe", "explica", "pon", "busca",
-    ]
     static let phrases = [("acabo de copiar", "copiada"), ("acabo de seleccionar", "seleccionada")]
 
     public struct Kinds: OptionSet, Equatable {
@@ -76,7 +73,7 @@ public enum Selection {
         var kinds: Kinds = []
         if first(selectionWords) != nil { kinds.insert(.selection) }
         if first(clipboardWords) != nil { kinds.insert(.clipboard) }
-        if !kinds.contains(.selection), first(thisWords) != nil, first(onThis) != nil { kinds.insert(.ifAny) }
+        if !kinds.contains(.selection), first(thisWords) != nil { kinds.insert(.ifAny) }
         return kinds
     }
 

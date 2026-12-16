@@ -9,7 +9,7 @@ import asyncio
 from math import copysign
 
 from .. import instant
-from .listen import CLIENT_WORDS
+from .problems import CLIENT_WORDS
 
 STEP_S = 1.0  # one step about this often
 MAX_S = 120.0  # and it ends by itself after this long

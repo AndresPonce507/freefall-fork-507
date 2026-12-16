@@ -23,6 +23,7 @@ from pathlib import Path
 from .brain.names import Named, _own_key, named
 from .commands import Command, _unquote, element_name, element_role, parse_line, quote
 from .elements import ACTIONABLE, ElementTable
+from .instant import without_fillers
 from .issues_clean import GAVE, request_kind
 from .textfold import fold
 
@@ -48,6 +49,12 @@ def _key(text: str) -> str:
     else:
         s = "".join(c if _part(c) or c.isspace() else " " for c in s)
     return " ".join(s.split())
+
+
+@functools.lru_cache(maxsize=4096)
+def _ask(text: str) -> str:
+    """`_key` of his words without the fillers around them: "um, can you open the inbox please" is "open the inbox"."""
+    return _key(without_fillers(_key(text)))
 
 
 def _part(c: str) -> bool:
@@ -152,9 +159,9 @@ class Recipes:
                 self._write(self._entries())  # a request that gave a secret, learned before, is gone from the file too
 
     def find(self, text: str, app: str) -> tuple[str, ...] | None:
-        key = (_key(app), _key(text))
+        key = (_key(app), _ask(text))
         for entry in self._raw():
-            if (entry["app"], entry["text"]) == key and (kept := steps(entry["lines"])):
+            if (entry["app"], _ask(entry["text"])) == key and (kept := steps(entry["lines"])):
                 return kept
         return None
 
@@ -164,7 +171,7 @@ class Recipes:
         None when no blank task fits, two do, or the name is not on `table` (the list now).
         A blank in the first step, an `open`, needs no list. It never waits.
         """
-        raws = text.split()
+        raws = without_fillers(text).split()
         ask = [(w, i) for i, tok in enumerate(raws) for w in _fold(tok).split()]
         words = [w for w, _ in ask]
         found = set()
@@ -202,20 +209,32 @@ class Recipes:
 
     def learn(self, text: str, app: str, lines: Sequence[str]) -> bool:
         kept = steps(lines)
-        key = (_key(app), _key(text))
+        key = (_key(app), _ask(text))
         if kept is None or not all(key) or _secret(text) or _stale(kept, text):
             return False
-        entries = [e for e in self._entries() if (e["app"], e["text"]) != key]
+        entries = [e for e in self._entries() if (e["app"], _ask(e["text"])) != key]
         entries.append({"app": key[0], "text": key[1], "lines": kept})
         self._write(entries[-MAX_RECIPES:])
         return True
 
     def forget(self, text: str, app: str) -> None:
-        key = (_key(app), _key(text))
+        key = (_key(app), _ask(text))
         entries = self._entries()
-        kept = [e for e in entries if (e["app"], e["text"]) != key]
+        kept = [e for e in entries if (e["app"], _ask(e["text"])) != key]
         if len(kept) != len(entries):
             self._write(kept)
+
+    def items(self) -> list[tuple[str, str, tuple[str, ...]]]:
+        """What it has learned, oldest first: the app, his words and the steps."""
+        return [(e["app"], e["text"], e["lines"]) for e in self._entries()]
+
+    def forget_all(self, text: str) -> int:
+        """Forget `text` in every app; how many tasks went."""
+        entries = self._entries()
+        kept = [e for e in entries if _ask(e["text"]) != _ask(text)]
+        if len(kept) != len(entries):
+            self._write(kept)
+        return len(entries) - len(kept)
 
     def _entries(self) -> list[dict]:
         """Every entry whose steps are still allowed."""

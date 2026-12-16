@@ -66,6 +66,7 @@ public final class Executor {
     public internal(set) var lastPID: pid_t?
     /// The app `open` just brought up; keys go there until he moves to another app.
     var opened: OpenedApp?
+    var lastDocument: String?  // the file an open just brought up: "show it in Finder"
     /// The app this task acts on; with no target app, keys and typing stay inside it (see `enterTask`).
     var taskApp: TaskApp?
     /// Background mode tries AX before events. Off = always CGEventPostToPid.
@@ -348,8 +349,10 @@ public final class Executor {
             var dir: ObjCBool = false
             return fm.fileExists(atPath: p, isDirectory: &dir) && dir.boolValue && !NSWorkspace.shared.isFilePackage(atPath: p)
         }
+        let isFile = Executor.isPlainFile
         if let t = OpenTarget.resolve(name, home: fm.homeDirectoryForCurrentUser.path, isFolder: isFolder,
-                                      list: { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] }) {
+                                      list: { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] }, isFile: isFile,
+                                      newest: { FileFind.find("newest " + $0).first }) {
             return t
         }
         if !name.hasPrefix("/"), !name.hasPrefix("~"), let url = Apps.find(name)?.bundleURL { return .app(path: url.path) }
@@ -378,6 +381,7 @@ public final class Executor {
                 failed = e != nil
                 done.signal()
             }
+        case .document, .reveal: return self.openFile(target, cfg)
         case .web(let url):
             guard let u = URL(string: url) else { return "open_failed" }
             let finished: (NSRunningApplication?, Error?) -> Void = { _, e in
@@ -403,7 +407,8 @@ public final class Executor {
     lazy var openedPID: (OpenTarget) -> pid_t? = { [unowned self] target in
         switch target {
         case .app(let path): return Bundle(path: path)?.bundleIdentifier.flatMap { Apps.find($0)?.processIdentifier }
-        case .folder: return Apps.find("com.apple.finder")?.processIdentifier
+        case .folder, .reveal: return Apps.find("com.apple.finder")?.processIdentifier
+        case .document(let path): return documentOpenerPID(path)
         case .web(let url):
             return URL(string: url).flatMap { webApp(for: $0) ?? NSWorkspace.shared.urlForApplication(toOpen: $0) }
                 .flatMap { Bundle(url: $0)?.bundleIdentifier }.flatMap { Apps.find($0)?.processIdentifier }
@@ -432,19 +437,9 @@ public final class Executor {
         func stopped() -> Bool { openStop.isStopped || openStop.epoch != armed }
         // execute() refuses this first in Guide; kept here too so no path opens an app.
         if mode == .guide { return fail(Self.guideRefusal) }
-        guard let target = resolveOpen(name) else { return fail("open_not_found") }
-        let kind: String
-        switch target {
-        case .app(let path):
-            kind = "app"
-            if !isTargetApp(path) { return fail("off_target_app") }
-        case .folder:
-            kind = "folder"
-            if targetApp != nil { return fail("off_target_app") }
-        case .web:
-            kind = "web"
-            if targetApp != nil { return fail("off_target_app") }
-        }
+        guard let target = resolveOpen(name == "reveal it" ? lastDocument.map { "reveal " + $0 } ?? name : name) else { return fail("open_not_found") }
+        let kind = target.kind
+        if case .app(let path) = target { if !isTargetApp(path) { return fail("off_target_app") } } else if targetApp != nil { return fail("off_target_app") }
         if mode == .dryRun {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
         }
@@ -458,6 +453,7 @@ public final class Executor {
             opened = OpenedApp(pid: pid, frontAtOpen: front)
             taskApp = TaskApp(pid: pid, at: clock.now())
         }
+        lastDocument = target.file ?? lastDocument
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: ["open": kind])
     }
 

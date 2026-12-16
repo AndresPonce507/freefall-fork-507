@@ -264,7 +264,7 @@ extension ScrollSpot {
             node = n.parent
         }
         guard let window = app.allWindows.first else { return nil }
-        return window.first(maxNodes: 1500) { $0.role == "AXWebArea" } ?? window.first(maxNodes: 1500) { $0.role == "AXScrollArea" }
+        return AreaWalk.find(window, now: { ProcessInfo.processInfo.systemUptime }, read: { $0.roleAndChildren })
     }
 
     /// Every piece of the page in reading order (depth first, so the fixed header comes first and the pieces below the fold last):
@@ -278,5 +278,37 @@ extension ScrollSpot {
             stack += n.children.reversed()
         }
         return out
+    }
+}
+
+/// The scroll fallback's one walk: depth first, the first web area wins, else the first scroll area met when the 0.1 s clock
+/// (or 1500 nodes) runs out. Generic, so tests walk a fake tree with an injected clock.
+enum AreaWalk {
+    static let budget: TimeInterval = 0.1
+    static let maxNodes = 1500
+
+    static func find<N>(_ root: N, now: () -> TimeInterval, read: (N) -> (role: String, kids: [N])) -> N? {
+        let end = now() + budget
+        var scroll: N?
+        var stack = [root]
+        var seen = 0
+        while seen < maxNodes, now() < end, let n = stack.popLast() {
+            seen += 1
+            let (role, kids) = read(n)
+            if role == "AXWebArea" { return n }
+            if role == "AXScrollArea", scroll == nil { scroll = n }
+            stack += kids.reversed()
+        }
+        return scroll
+    }
+}
+
+extension AXNode {
+    /// Role and children in one call, so a walk of a big tree costs half the round trips.
+    var roleAndChildren: (role: String, kids: [AXNode]) {
+        var out: CFArray?
+        let names = [kAXRoleAttribute, kAXChildrenAttribute] as CFArray
+        guard AXUIElementCopyMultipleAttributeValues(element, names, [], &out) == .success, let a = out as? [Any], a.count == 2 else { return ("", []) }
+        return (a[0] as? String ?? "", (a[1] as? [Any])?.compactMap(AXBatch.node) ?? [])
     }
 }

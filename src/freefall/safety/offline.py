@@ -15,7 +15,8 @@ from ..act.keys import parse_combo
 from ..commands import Command
 from ..elements import ACTIONABLE, EDITABLE, ElementTable
 from .addresses import ADDRESS, address_text, judge_address
-from .free_return import free_return
+from .documents import is_foreign_file
+from .free_return import aside_search, free_return
 from .titles import is_content, is_headline, page_holds, told_to_act
 from .vaults import vault_verdict
 from .verdict import Verdict
@@ -234,10 +235,19 @@ def _focused(table: ElementTable | None) -> dict | None:
     return next((e for e in (table.elements.values() if table else ()) if e.get("focused")), None)
 
 
-def _current(after: Command | None, table: ElementTable | None) -> list[dict | None]:
+def _calm(e: dict) -> bool:
+    return not _judge(e, named=False)
+
+
+def _current(after: Command | None, table: ElementTable | None, app: str | None = None) -> list[dict | None]:
     """What a plain `type`, Return or Space may act on: the fields `after` names and the one the newest list
-    shows the cursor in (a focus that did not take leaves it there), so a rule must hold for all of them."""
-    return [*_fields(after, table), *filter(None, [_focused(table)])] or [None]
+    shows the cursor in (a focus that did not take leaves it there), so a rule must hold for all of them.
+    With `app` (a Return): a cursor in the page or in a search box's own suggestion rows is no second place."""
+    placed, focus = _fields(after, table), _focused(table)
+    quiet = lambda e: _calm(e) and not _holds([e], app, table)
+    if focus and app is not None and placed and all(_is_search(f, app) and not f.get("given") and aside_search(focus, f, quiet) for f in placed):
+        focus = None
+    return [*placed, *filter(None, [focus])] or [None]
 
 
 def _secret(el: dict) -> bool:
@@ -286,8 +296,7 @@ def _holds(fields: list[dict | None], app: str | None, table: ElementTable | Non
 
 def _free(field: dict, keys: set[str], app: str | None, table: ElementTable | None) -> bool:
     """A Return that only adds a line, an item or a name (free_return.py): a secret or risky field, money in its label, the app or the title ask."""
-    calm = lambda e: not _judge(e, named=False)
-    return bool(table) and calm(field) and not _holds([{**field, "value": None}], app, table) and free_return(field, keys, _compact(app or ""), table, calm)
+    return bool(table) and _calm(field) and not _holds([{**field, "value": None}], app, table) and free_return(field, keys, _compact(app or ""), table, _calm)
 
 
 def _return_verdict(field: dict | None, app: str | None, why: str = "Return can send or confirm", held: bool = False,
@@ -381,8 +390,16 @@ def _menu_key(title: str) -> str:
     return " ".join(title.lower().split()).removesuffix("…").removesuffix("...").strip()
 
 
+def _takes_back(title: str) -> bool:
+    """The app's own "Undo Send" or "Deshacer enviar": Undo first, then a few plain words and no "and" or "then" that adds another act."""
+    first, *rest = _menu_key(title).split() or [""]
+    return first in ("undo", "deshacer") and len(rest) <= 3 and all(w.isalpha() and w not in ("and", "then", "y") for w in rest)
+
+
 def judge_name(title: str) -> Verdict | None:
-    """The one reading of a menu item's name: pressed combos, menu runs and the reflex all use it."""
+    """The one reading of a menu item's name: pressed combos, menu runs and the reflex all use it. An Undo item only takes back, so it runs at once."""
+    if _takes_back(title) and not lookalike([title]) and not words_of([title]) & ENDS:
+        return None
     return _judge({"role": "AXMenuItem", "title": title})
 
 
@@ -438,7 +455,7 @@ def _press_verdict(cmd: Command, app, table, after) -> Verdict:
     if any(f.get("role") not in EDITABLE and not _free(f, keys, app, table) for f in placed):
         return _ask("Return can send or confirm", not _holds(placed, app, table))  # where the cursor went is not known
     # The newest list has the last word: a focus that did not take leaves the cursor in the box it was in.
-    fields = _current(after, table)
+    fields = _current(after, table, app)
     if keys <= {"return", "shift"} and all(_new_line(f, table, app) for f in fields):  # a note body: a new line
         return _allow()
     held = _holds(fields, app, table)
@@ -456,7 +473,7 @@ def _on_open(cmd: Command, app, table, after) -> Verdict:
     text = cmd.args["text"]
     if m := ADDRESS.match(text):
         return judge_address(text, m[1].lower())
-    if SCRIPT_FILE.search(norm(text)) or any(s in _compact(text) for s in SENSITIVE_APPS):
+    if SCRIPT_FILE.search(norm(text)) or is_foreign_file(text) or any(s in _compact(text) for s in SENSITIVE_APPS):
         return _ask("it opens a terminal, script, setting or password manager")
     return _allow()
 

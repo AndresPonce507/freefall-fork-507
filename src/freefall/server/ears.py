@@ -12,12 +12,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from itertools import takewhile
 
-from .. import reflex
+from .. import edit, reflex
 from ..brain.opening import opening
 from ..elements import ElementTable
 from ..providers import get_provider
-from . import joins, listen
-from .dispatch import scripted
+from . import joins, listen, shortcuts, side, typed
+from .dispatch import CLICK_YES, DryRunOnly, counting, scripted
 from .early import EarlyStart, Started, words
 from .listen import (
     BUTTON_WAIT_S,
@@ -70,6 +70,7 @@ class Heard:
     k: int = 0  # clauses that ran early, and the words and lines of them
     ran_words: list[tuple[str, ...]] = field(default_factory=list)
     ran_lines: list[str] = field(default_factory=list)
+    app: str = ""  # the app he was in when his first words came
     agreed_run: list[str] = field(default_factory=list)
     carry: tuple[str, ...] = ()  # lines the request it joins had run
     owed: Owed | None = None
@@ -82,7 +83,7 @@ class Heard:
     jobs: set[asyncio.Task] = field(default_factory=set)
 
 
-class Ears:
+class Ears(typed.Typed):
     def __init__(self, session):
         self.s = session
         self.closed: deque[str] = deque(maxlen=16)  # settled or replaced: nothing more is heard from them
@@ -90,6 +91,8 @@ class Ears:
         self.said_no: str | None = None  # the utterance whose first words already answered a question No
         self.ran_at: float | None = None  # when the newest instant command (not a button he named) ran or began
         self.lock = asyncio.Lock()  # one step at a time: an early step finishes before the final text decides
+        self.began: tuple[str, str, str, tuple[str, ...], object] | None = None  # the words Claude was asked, all his words, the app he began in, the lines his clauses ran and the brain started for them
+        self.shortcut: tuple[str, str, float, tuple | None] | None = None  # the newest one that ran or was learned: his words, app, when, the screen before it
         self.h = self._new(None)
 
     def _new(self, uid: str | None) -> Heard:
@@ -132,7 +135,7 @@ class Ears:
         text = joins.new_words(listen.without_where(joins.overheard(text, self.s)), self.h, uid)
         if uid in self.closed:  # after its final, or an utterance that was replaced
             return
-        self._dont(uid, text)
+        await self._dont(uid, text, final)
         if not final and self._stops(uid, text):  # a stop word, on its own, ends a running task at once
             await self.s.stop()
             with contextlib.suppress(ValueError):
@@ -152,9 +155,8 @@ class Ears:
                 timer.cancel()
             if h.pump:
                 h.pump.cancel()
-            for old in [t for t in self.finals if not t.done() and self.said_no != uid and not listen.aside(self.s, h.t0, self.ran_at, text)]:  # a new request replaces the one before it; a No lets the one that asked go on
-                old.cancel()
-                await asyncio.gather(old, return_exceptions=True)
+            if self.said_no != uid and not listen.aside(self.s, h.t0, self.ran_at, text):  # a new request replaces the one before it; a No lets the one that asked go on
+                await self._replace_finals()
             self._spawn(self.finals, self._final, h, text, asked)
         elif words(text) != words(h.text) and not self._older(h, text):
             h.text = text
@@ -168,11 +170,13 @@ class Ears:
         said = stop_words(text)
         return said in PARTIAL_STOP and (self._busy() or self.s.current is not None) and not (self._waiting(uid) and said in NO_WORDS)
 
-    def _dont(self, uid, text: str) -> None:
-        """A countdown runs out in seconds: his first "no" or "wait" answers it, finished or not."""
+    async def _dont(self, uid, text: str, final: bool) -> None:
+        """A countdown runs out in seconds: his first "no" or "wait" answers it, finished or not. A spoken yes approves nothing: he is told where the Yes is."""
         if self.s.status == WAITING and says_dont(text):
             self._no()
             self.said_no = uid
+        elif final and self.s.status == WAITING and self.s.asking - counting and listen._YES.match(text.strip(" .,!?¡¿")):
+            await self.s.emit("say", text=CLICK_YES)
 
     def _no(self) -> None:
         for key in tuple(self.s.asking):  # every question and countdown that is up: no spoken word ever approves
@@ -190,8 +194,8 @@ class Ears:
         group.add(task)
         task.add_done_callback(group.discard)
 
-    # -------------------------------------------------------------- while he talks
     def _hear(self, h: Heard, text: str) -> None:
+        h.app = h.app or self.s.front or ""
         for timer in h.timers:
             timer.cancel()
         parts = reflex.clauses(text)
@@ -208,36 +212,36 @@ class Ears:
 
     def _head_start(self, h: Heard, text: str) -> None:
         """Claude starts on the words, unless the Mac can do all of them itself."""
-        if kind(text) or listen.cut_off(text) or listen.fragment(self.s, h.t0, self.ran_at, text) or listen.not_a_request(text):  # answered on the Mac, or not said yet, or only where or how, or a stop or noise
+        if kind(text) or listen.cut_off(text) or listen.fragment(self.s, h.t0, self.ran_at, text) or listen.not_a_request(text) or shortcuts.left(self, h, text):  # answered on the Mac, or remembered, or not said yet, or only where or how, or a stop or noise
             return
         parts = reflex.clauses(text)
-        rest = parts if h.turned or not h.k else parts[h.k :]
+        turned = h.turned or self._turned(h, parts)  # a clause that ran and grew: Claude gets the whole sentence now, but `_early_local` is the one to say so
+        rest = parts if turned or not h.k else parts[h.k :]
         if any(step(c, self._screen()) is None for c in rest):  # something is left only Claude can do
             earlier = self._join(h, parts)
             h.carry = earlier.lines() if earlier else ()
-            h.early.hear(self._tail(h, text, parts, earlier))
+            h.early.hear(self._tail(h, text, parts, earlier, turned))
             if h.pump is None or h.pump.done():
                 h.pump = asyncio.create_task(self._pump(h))
 
     @staticmethod
-    def _tail(h: Heard, text: str, parts: list[str], earlier: Request | None = None) -> str:
+    def _tail(h: Heard, text: str, parts: list[str], earlier: Request | None = None, turned: bool = False) -> str:
         """The words Claude is asked for: all of them, unless clauses already ran on the Mac; after a pause, the request before too."""
-        own = text if h.turned or not h.k else " ".join(parts[h.k :])
+        own = text if h.turned or turned or not h.k else " ".join(parts[h.k :])
         return listen.merge(earlier.text, own) if earlier else own
 
     @staticmethod
-    def _check_turn(h: Heard, parts: list[str]) -> None:
+    def _turned(h: Heard, parts: list[str]) -> bool:
         # A scroll's clause may grow ("scroll down" -> "scroll down a lot"): `_rest` runs the rest or lets this see it turn.
         grows = h.owed.index if h.owed else -1
-        if any(i >= len(parts) or (i != grows and words(parts[i]) != w) for i, w in enumerate(h.ran_words)):
-            h.turned = True
+        return any(i >= len(parts) or (i != grows and words(parts[i]) != w) for i, w in enumerate(h.ran_words))
 
     async def _early_local(self, h: Heard, text: str, phase: str) -> None:
         """A partial unchanged for a while: the clauses another one follows, or the one clause if it is alone."""
         parts = reflex.clauses(text)
         with contextlib.suppress(ValueError):
             async with self.lock:
-                self._check_turn(h, parts)
+                h.turned |= self._turned(h, parts)
                 if h.sealed or h.turned or self._busy() or self._pointing(h, text):
                     return
                 if h.owed and (phase == "rest" or len(parts) > 1):
@@ -250,12 +254,9 @@ class Ears:
                     if st is None or not st.early:
                         return
                     lines = st.first if lone and st.first else st.lines
-                    if not await self._clause(h, clause, lines, quiet=True):
+                    if not await self._clause(h, clause, lines, quiet=True, first=lines is st.first):
                         h.turned = bool(self.s.last_run)  # a step that failed says nothing; one that half ran must not be said again
                         return
-                    if lines is st.first:
-                        _, x, y, _, dy = lines[0].split()
-                        h.owed = Owed(h.k - 1, words(clause), int(dy), f"{x} {y}")
 
     async def _rest(self, h: Heard, parts: list[str], *, final: bool = False) -> None:
         """The rest of a scroll that began with one notch: his words stayed the same, or his final text says how far."""
@@ -300,13 +301,16 @@ class Ears:
         h.ran_lines += self.s.last_run
         return ok
 
-    async def _clause(self, h: Heard, clause: str, lines: Sequence[str], *, quiet: bool = False) -> bool:
+    async def _clause(self, h: Heard, clause: str, lines: Sequence[str], *, quiet: bool = False, first: bool = False) -> bool:
         self.ran_at = listen.instant_at(clause, self.s)
         ok = await self._run(h, clause, lines, quiet=quiet)
         self.ran_at = self.ran_at and self.s.clock.now()
         if ok:
             h.k += 1
             h.ran_words.append(words(clause))
+            if first:  # a scroll's first notch: the grown words that follow are `_rest`'s, not a turn
+                _, x, y, _, dy = lines[0].split()
+                h.owed = Owed(h.k - 1, words(clause), int(dy), f"{x} {y}")
             await self._drop_asks(h)  # Claude's answers asked before this ran do not know it
             self._fresh(h)
             h.agreed_run = []
@@ -335,23 +339,23 @@ class Ears:
         menu = s.menu if s.menu_app == s.front else ()
         return Screen(w, h, table, menu, s.front, s.pointer_px(frame) if frame else None, s.last_scroll, s.clock.now())
 
-    # -------------------------------------------------------------- the final text
     async def _final(self, h: Heard, text: str, asked=()) -> None:
         try:
             async with self.lock:  # a step he started early finishes first
-                held = None if self._swallow(h, text) or self._noise(h, text, asked) else await self._decide(h, joins.new_words(text, h, h.uid), asked)
+                held = None if not typed.is_typed(h) and (self._swallow(h, text) or self._noise(h, text, asked)) else await self._decide(h, joins.new_words(text, h, h.uid), asked)
             if held:  # not finished: his rest may come
                 await asyncio.sleep(JOIN_S)
                 if self.h is h:
                     await listen.give_up(self.s, held)
         except ValueError as exc:
-            await self.s.emit("error", code="task", message=str(exc)[:300])
+            await self.s.emit("error", code="dry_run_only" if isinstance(exc, DryRunOnly) else "task", message=str(exc)[:300])
         finally:
             if not h.handed:  # only this utterance's own early answers
                 await h.early.drop()
 
     async def _decide(self, h: Heard, text: str, asked=()) -> Request | None:
         s, waiting, said = self.s, self._waiting(h.uid), stop_words(text)
+        shortcuts.doubt(self, text, said in STOP)
         if said in STOP:
             return await self._stopped(said, waiting)
         if waiting and (text := self._answer(text)) is None:
@@ -361,9 +365,9 @@ class Ears:
             return None
         if h.owed and not h.turned:
             await self._rest(h, parts, final=True)
-        self._check_turn(h, parts)
-        if h.k and not h.turned and h.k >= len(parts):
-            return None  # everything already ran
+        h.turned |= self._turned(h, parts)
+        if (h.k and not h.turned and h.k >= len(parts)) or await side.press(s, parts, self._screen()):
+            return None  # everything already ran, or it was a media key sent beside the task
         if await s.resume.hear(text, lambda: self._local(h, parts)) is not None:  # "continue", "try again"
             return None
         earlier = None if asked else self._join(h, parts, waiting)
@@ -400,7 +404,7 @@ class Ears:
 
     def _hold(self, h: Heard, text: str, parts: list[str], earlier: Request | None, asked) -> Request | None:
         """A lead-in alone ("I need you to") waits JOIN_S for the rest: Claude would only ask back."""
-        if asked or (earlier and earlier.brain) or not listen.cut_off(text):
+        if asked or typed.is_typed(h) or (earlier and earlier.brain) or not listen.cut_off(text):
             return None
         self.s.claude_ask = joins.chain(listen.hold(self._tail(h, text, parts, earlier), self.s.clock.now()), earlier)
         return self.s.claude_ask
@@ -420,38 +424,24 @@ class Ears:
             line = point_line(text, self._screen())
             return bool(line) and await self.s.run_local(text, [line])
         return bool(
-            await self._recipe(h, text, exact=True)
+            await shortcuts.replay(self, h, text, exact=True)
             or (not h.turned and await self._local(h, parts))
-            or (not h.turned and await self._recipe(h, text, exact=False))
+            or (not h.turned and await shortcuts.replay(self, h, text, exact=False))
         )
 
     def _join(self, h: Heard, parts: list[str], answered: bool = False) -> Request | None:
         """The request his words after a pause belong to; only words that cannot stand alone join it (joins.py)."""
-        s, r = self.s, self.s.claude_ask
+        s, r = self.s, self.s.claude_ask or (None if self._busy() else self.s.last_local)
         if r is None or h.ran_lines or (s.status == WAITING and not answered):
             return None
         earlier = joins.joined(r, " ".join(parts), h.t0, self._busy(), listen.window(parts, JOIN_S))
-        return None if earlier is None or self._alone(parts) else earlier
+        fixes = not self._busy() and edit.fix(" ".join(parts), s.acted, s.clock.now())  # "no I meant Saturday": the Mac retypes the piece itself
+        return None if earlier is None or fixes or self._alone(parts) else earlier
 
     def _alone(self, parts: list[str]) -> bool:
         """The Mac can do every clause without Claude."""
         screen = self._screen()
         return bool(parts) and all(step(c, screen) or (i and PRESSY.match(c)) for i, c in enumerate(parts))
-
-    async def _recipe(self, h: Heard, text: str, *, exact: bool) -> bool:
-        s = self.s
-        if h.ran_lines or not s.front:
-            return False
-        steps = s.recipes.find(text, s.front) if exact else s.recipes.fill(text, s.front, self._screen().table)
-        if not steps:
-            return False
-        if await s.run_local(text, steps):
-            return True
-        if exact:
-            s.recipes.forget(text, s.front)  # a step failed: Claude takes over, told what ran
-        h.ran_lines += s.last_run
-        h.turned = True
-        return False
 
     async def _local(self, h: Heard, parts: list[str]) -> bool:
         """Do what is left on the Mac alone, clause after clause. False: Claude must have the rest."""
@@ -495,6 +485,10 @@ class Ears:
             await started.turn.cancel()  # it did not have his text, or a step it was going to skip did not run
             started = None
         carry = earlier.lines() if earlier else ()
+        before = self.s.claude_ask
         await self.s.start(tail, first=started, ran=(*carry, *h.ran_lines), asked=asked)
+        ask = self.s.claude_ask
+        keep = not (earlier or asked or h.turned or h.agreed_run) and ask is not before and ask is not None
+        self.began = (tail, text, h.app or self.s.front or "", tuple(h.ran_lines), ask.brain) if keep else None
         joins.chain(self.s.claude_ask, earlier)
 

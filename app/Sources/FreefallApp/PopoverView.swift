@@ -273,7 +273,7 @@ struct QuestionCard: View {
             return (w.shown, c.summary, w.label, [.stop])
         }
         let w = ConfirmPill.words(summary: c.summary)
-        return (w.shown, nil, w.spoken, [.no, .yes])
+        return (w.shown, c.detail.isEmpty ? nil : c.detail, w.spoken, [.no, .yes])
     }
 
     /// Answers the question that was on the card when he pressed. One since swapped for another, or already answered,

@@ -126,6 +126,14 @@ final class FakeSpeech: SpeechEngine {
         #expect(ClientSession.mark(for: .click(x: 1, y: 1, button: .left, count: 1), mapping: m) == nil)
     }
 
+    @Test func pointHoldsSixSecondsByDefault() {
+        let b = BuddyModel(), t0 = BuddyModel.now
+        b.point(to: CGPoint(x: 640, y: 300))
+        b.advance(pointer: .zero, now: t0 + 1.3)
+        b.advance(pointer: .zero, now: t0 + BuddyModel.guideHoldSeconds - 1)
+        #expect(abs(b.pose.tip.x - 640) < 0.5)
+    }
+
     @Test func companionLandsHoldsAndInkFades() {
         let b = BuddyModel()
         let target = CGPoint(x: 640, y: 300)
@@ -145,6 +153,20 @@ final class FakeSpeech: SpeechEngine {
         b.draw(.init(shape: "circle", rect: .zero, color: .blue, until: t0 + 60))
         b.clearInk()
         #expect(b.ink.isEmpty && b.holdUntil == nil)
+    }
+
+    @Test func aMarkStaysUntilHeClicksItThenOnlyThatOneGoes() {
+        let b = BuddyModel()
+        let t0 = BuddyModel.now
+        let until = t0 + BuddyModel.guideInkSeconds
+        b.draw(.init(shape: "highlight", rect: CGRect(x: 100, y: 100, width: 80, height: 20), color: .blue, until: until))
+        b.draw(.init(shape: "highlight", rect: CGRect(x: 400, y: 300, width: 80, height: 20), color: .blue, until: until))
+        b.advance(pointer: .zero, now: t0 + 30)  // well past the old six seconds
+        #expect(b.ink.count == 2)
+        b.tick(at: CGPoint(x: 10, y: 10))  // a click elsewhere ticks nothing
+        #expect(b.ink.count == 2)
+        b.tick(at: CGPoint(x: 120, y: 110))
+        #expect(b.ink.map(\.rect.origin.x) == [400])
     }
 
     @MainActor @Test func escapeClearsInkAndStopsSpeech() {

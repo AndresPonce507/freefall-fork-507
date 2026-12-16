@@ -24,6 +24,7 @@ from ..safety.offline import offline_verdict
 from ..types import Frame
 from .dispatch import scripted
 from .early import FirstAnswer, PinnedTable, Started, words
+from .problems import CLIENT_WORDS, Problem
 from .resume import kind
 
 QUICK_S = 0.25  # a tab, a zoom or a first scroll step: a partial this long unchanged counts as said
@@ -67,20 +68,6 @@ def _fold(text: str) -> str:
 DONT = frozenset(map(_fold, {"no", "nope", "nah", "stop", "cancel", "wait", "hold", "hang", "don", "not", "never", "abort", "espera", "para", "pare", "cancela", "cancelar", "alto", "basta", "detente", "nunca", "jamás", "ni", "ninguna", "nel", "espérate", "cancélalo", "negative", "forget", "scratch", "undo", "oops", "whoa", "wrong", "leave", "esperate", "didn", "shouldn", "wouldn", "won", "enough", "déjalo", "párate", "momento"}))
 PRESSY = re.compile(rf"(?:{reflex.PRESS_VERBS}|{reflex.NAV_VERBS})\s", re.IGNORECASE)
 LIVE = object()  # `ears._screen()`: the element list as it is now
-CLIENT_WORDS = {
-    "open_not_found": "no app or folder by that name",
-    "off_target_app": "this session only acts in its target app",
-    "stale_target": "the screen changed; try again",
-    "no_effect": "the page did not move",
-    "mode_unavailable": "that mode is not available",
-    "guide_mode": 'Guide mode never acts, and "show me" only points: leave Guide mode or drop "show me" to run it',
-}
-TOOK_TOO_LONG = "it took longer than allowed, so I stopped"
-ENDED = {
-    "timeout": TOOK_TOO_LONG,
-    "max_turns": "I used every step I had and it was still not finished",
-    "unverified": "I did the steps but cannot tell that it worked",
-}
 
 
 # ------------------------------------------------------------------ what is harmless
@@ -248,50 +235,6 @@ def menu_items(data: dict) -> tuple[str | None, list[dict]]:
 
 
 # ------------------------------------------------------------------ why it did not finish
-@dataclass(frozen=True)
-class Problem:
-    code: str
-    words: str
-
-
-def plain(text: str) -> str:
-    """"ProviderError: Claude is not signed in." -> "Claude is not signed in."."""
-    return re.sub(r"^\w*(?:Error|Exception): ", "", text).strip()
-
-
-def unfinished(title: str, why: str) -> str:
-    return f"“{title[:80]}” did not finish: {why}"[:300]
-
-
-def explain(exc: Exception, title: str = "") -> Problem:
-    if isinstance(exc, TimeoutError):
-        return Problem("timeout", unfinished(title, TOOK_TOO_LONG))
-    if isinstance(exc, instant.InstantError):
-        return Problem("instant", str(exc))
-    if isinstance(exc, ProviderError):
-        return Problem("task", plain(str(exc))[:300])
-    return Problem("task", f"Freefall hit a problem it did not expect ({type(exc).__name__}). Try again.")
-
-
-def step_failure(b) -> str | None:
-    """Why the first step that did not run did not, in plain words; None when none failed."""
-    bad = next((m for m in getattr(b, "timings", ()) if m.extra.get("error") or m.extra.get("verdict") == "deny"), None)
-    if bad is None:
-        return None
-    if error := bad.extra.get("error"):
-        code, _, why = error.partition(": ")
-        own = code == "no_effect" and not bad.command.startswith("scroll")  # the volume or a screenshot: its own sentence, not the page's
-        return why.rstrip(".") if own and why else CLIENT_WORDS.get(code.split(":")[0], error)
-    if b.cfg.guide:
-        return CLIENT_WORDS["guide_mode"]
-    return "you did not say yes" if any("not confirmed" in c for c in b.confirmed) else "blocked by the safety gate"
-
-
-def not_done(result, failed: str | None, title: str) -> Problem:
-    why = failed or (plain(result.error or "") if result.status == "error" else ENDED.get(result.status))
-    return Problem(result.status, unfinished(title, why or result.summary or "it was stopped"))
-
-
 def ran_by(b) -> list[str]:
     """The lines a brain ran: sent, and not refused."""
     return [m.command for m in getattr(b, "timings", ()) if not m.extra.get("error") and m.extra.get("verdict") != "deny"]
@@ -314,11 +257,12 @@ class Request:
         return (*self.ran, *ran_by(self.brain))
 
 
-_SHOW = re.compile(r"(?:(?:just|well|like|then|and|eh|este|pues|go ahead and|i (?:want|need) you to)[,\s]+)*show me\b", re.IGNORECASE)
+_SHOW = re.compile(r"(?:(?:just|well|like|then|and|eh|este|pues|go ahead and|i (?:want|need) you to)[,\s]+)*"
+                   r"(?:show me|how (?:do|can|would|should|could) i|where (?:is|are)|what(?:'s| is| do i do)? (?:next|now))\b", re.IGNORECASE)
 
 
 def show_only(text: str) -> bool:
-    """His words begin with "show me" (fillers and lead-ins aside): the request points and draws, it never acts."""
+    """His words begin with "show me", "how do I", "where is" or "what next" (fillers aside): the request teaches, it never acts."""
     return _SHOW.match(instant.without_fillers(text.strip())) is not None
 
 
@@ -411,10 +355,18 @@ async def give_up(s, req: Request) -> None:
 
 
 def remember(s, text: str, ran: Sequence[str], b) -> None:
-    """A run that worked goes in the recipes when every step can be repeated (D4) and nothing ran early."""
+    """A run that worked goes in the recipes when every step can be repeated (D4) and it said nothing (an answer is not
+    a shortcut: replayed it would give him the bare search and no answer). What his first clauses ran on the Mac comes
+    first, under all his words and the app he began in, only for the run that began them (`began` holds its brain); lines from any other source are never kept."""
     steps = getattr(b, "steps", None)
-    if steps and not ran and not b.cfg.guide and s.front and s.mode != "dry-run" and not scripted(s.cfg.provider):
-        s.recipes.learn(text, s.front, steps)
+    began = getattr(s.ears, "began", None)
+    mine = began and began[4] is b and began[0] == text and began[3] == tuple(ran)
+    said, app = (began[1], began[2]) if mine else (text, s.front)
+    if ran and said == text:
+        return
+    if steps and not b.said and not b.cfg.guide and app and s.mode != "dry-run" and not scripted(s.cfg.provider) \
+            and s.recipes.learn(said, app, (*ran, *steps)):
+        s.ears.shortcut = (said, app, s.clock.now(), None)
 
 
 # ------------------------------------------------------------------ taking over an early answer
@@ -454,12 +406,13 @@ def take_over(brain, first: Started) -> None:
     brain.ring = PinnedFrame(first.frame, brain.ring)
 
 
-NOT_FOUND = "no app or folder has that name."
+TRIED = "The Mac tried"
+MISSING = {CLIENT_WORDS["open_not_found"]: "no app or folder has that name.", CLIENT_WORDS["select_failed"]: "it could not select that text in his field."}  # why Claude gets the request, told so
 
 
 def told(ran: Sequence[str]) -> str:
-    done = [r for r in ran if not r.endswith(NOT_FOUND)]
-    miss = [r for r in ran if r.endswith(NOT_FOUND)]
+    done = [r for r in ran if not r.startswith(TRIED)]
+    miss = [r for r in ran if r.startswith(TRIED)]
     return " ".join(["Already done while he was still talking, do not repeat it: " + "; ".join(done)] * bool(done) + miss)
 
 
@@ -468,8 +421,8 @@ def unrun(title: str, why: str | None, lines: Sequence[str], end: bool = False) 
     `end`: a scroll that kept going found the end of the page, which is how it finishes (keep.py)."""
     if end:
         return Problem("end", "")
-    if why == CLIENT_WORDS["open_not_found"]:
-        return Problem("missing", f"The Mac tried {lines[0]} and {NOT_FOUND}")
+    if why in MISSING:
+        return Problem("missing", f"{TRIED} {lines[0]} and {MISSING[why]}")
     return Problem("instant", f"“{title[:80]}” did not run: {why}"[:300]) if why else None
 
 

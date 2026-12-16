@@ -68,7 +68,7 @@ public struct UtteranceText: Equatable, Sendable {
     }
 
     /// Lower case, no accents or punctuation, and a trailing "please" or "por favor" left off.
-    private static func words(_ text: String) -> [String] {
+    public static func words(_ text: String) -> [String] {
         var words = text.lowercased().folding(options: .diacriticInsensitive, locale: nil).replacingOccurrences(of: "\u{2019}", with: "'")
             .split(separator: " ").map { $0.trimmingCharacters(in: .punctuationCharacters) }.filter { !$0.isEmpty }
         if words.last == "please" { words.removeLast() } else if words.suffix(2) == ["por", "favor"] { words.removeLast(2) }
@@ -86,7 +86,10 @@ public struct UtteranceText: Equatable, Sendable {
         return last != "para" || words.count >= 3
     }
 
-    public mutating func hear(_ piece: String, final: Bool, at now: TimeInterval) {
+    /// `audioMoved`: how far the recogniser's last word end moved with this piece. A revision of the same words (a final's
+    /// capital or full stop) restarts the quiet clock only if audio moved by 40 ms or the word count changed. Says whether it did.
+    @discardableResult
+    public mutating func hear(_ piece: String, final: Bool, at now: TimeInterval, audioMoved: TimeInterval = 1) -> Bool {
         let before = text
         let piece = piece.trimmingCharacters(in: .whitespacesAndNewlines)
         if final {
@@ -95,8 +98,13 @@ public struct UtteranceText: Equatable, Sendable {
         } else {
             partial = piece
         }
-        if text != before { lastWord = now }
+        let adds = audioMoved >= 0.04 || text.split(separator: " ").count != before.split(separator: " ").count
+        if text != before && adds { lastWord = now }
+        return adds
     }
+
+    /// Seconds still to wait for the quiet to end the utterance.
+    public func wait(at now: TimeInterval) -> TimeInterval { max(0, lastWord + quiet - now) }
 
     /// The finished text once `quiet` has passed without a new word; starts the next utterance.
     public mutating func endIfQuiet(at now: TimeInterval) -> String? {

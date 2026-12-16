@@ -18,6 +18,7 @@ import asyncio
 import math
 import re
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -65,14 +66,15 @@ def _int(v: Any) -> int | None:
     return v if type(v) is int and -(2**31) <= v < 2**31 else None
 
 
-def _spend(items: list[tuple[int, dict]], cap: int, room: float) -> tuple[dict[int, tuple[str, str]], int]:
-    """Each element's name and value cut to `cap` (`cut_text`), from a budget of `room` spent on the longest first.
+def _spend(items: list[tuple[int, dict]], cap: int, room: float, wide: set[int] = frozenset()) -> tuple[dict[int, tuple[str, str]], int]:
+    """Each element's name and value cut to `cap` (`cut_text`), from a budget of `room` spent on the longest first;
+    the value of an element in `wide` may run to READ_VALUE_CHARS.
 
     Returns the texts by element and how many got no room."""
     shown: dict[int, tuple[str, str]] = {}
     left = 0
 
-    def take(s: str | None) -> str:
+    def take(s: str | None, cap: int = cap) -> str:
         nonlocal room, left
         if not s:
             return ""
@@ -86,8 +88,21 @@ def _spend(items: list[tuple[int, dict]], cap: int, room: float) -> tuple[dict[i
 
     for n, el in sorted(items, key=lambda item: -size(item)):
         name, value = element_name(el), el.get("value")
-        shown[n] = (take(name), take(value) if value != name else "")
+        shown[n] = (take(name), take(value, max(cap, READ_VALUE_CHARS) if n in wide else cap) if value != name else "")
     return shown, left
+
+
+def _twins(items: list[tuple[int, dict]], shown: dict[int, tuple[str, str]]) -> set[int]:
+    """The elements whose role and shown name another one has as well: `press "Add to cart"` would fit them all."""
+    seen = Counter((element_role(el), shown[n][0]) for n, el in items if shown[n][0])
+    return {n for n, el in items if shown[n][0] and seen[(element_role(el), shown[n][0])] > 1}
+
+
+def _under(items: list[tuple[int, dict]], pointer: tuple[int, int]) -> int | None:
+    """The smallest element that covers the point (the earlier one on a tie), or None."""
+    px, py = pointer
+    hits = [(el["w"] * el["h"], n) for n, el in items if el["x"] <= px < el["x"] + el["w"] and el["y"] <= py < el["y"] + el["h"]]
+    return min(hits)[1] if hits else None
 
 
 @dataclass
@@ -111,7 +126,8 @@ class ElementTable:
     def fits(self, width: int, height: int) -> bool:
         return (self.width, self.height) == (width, height)
 
-    def lines(self, space: str = "pixels", limit: int = MAX_ELEMENTS, read: bool = False, bare: bool = False) -> list[str]:
+    def lines(self, space: str = "pixels", limit: int = MAX_ELEMENTS, read: bool = False, bare: bool = False,
+              pointer: tuple[int, int] | None = None) -> list[str]:
         """Compact prompt lines: `#2 button "Search" @734,144`.
 
         The point is the element's centre in the coordinate space the model
@@ -120,19 +136,32 @@ class ElementTable:
         READ_TOTAL_CHARS in all, the longest texts first, and a last line counting
         the texts left out; otherwise each text is cut to PROMPT_VALUE_CHARS.
         A cut text ends in `…`.
-        `bare` leaves out the `#N` and the `@x,y`: `button "Search"`, for a turn whose answer names things, never numbers them.
+        `bare` leaves out the `#N` and the `@x,y`: `button "Search"`, for a turn whose answer names things, never numbers them;
+        only a line whose role and name another line repeats keeps its `#N`, the one way to tell twins apart.
+        The focused text field carries up to READ_VALUE_CHARS of its text, so the draft he asks to change reaches Claude whole.
+        `pointer` (x, y in the frame's pixels) tags the smallest element under it "(under the pointer)".
         """
         items = list(self.elements.items())[:limit]
         cap, room = (READ_VALUE_CHARS, READ_TOTAL_CHARS) if read else (PROMPT_VALUE_CHARS, math.inf)
-        shown, left = _spend(items, cap, room)
+        focused = {n for n, el in items if el.get("focused") and el.get("role") in TEXT_ROLES}
+        shown, left = _spend(items, cap, room, focused)
+        twins = _twins(items, shown) if bare else set()
+        under = _under(items, pointer) if pointer else None
         out = []
         for n, el in items:
             name, value = shown[n]
-            line = ("" if bare else f"#{n} ") + element_role(el) + _shown(" ", name) + _shown(" = ", value)
+            line = ("" if bare and n not in twins else f"#{n} ") + element_role(el) + _shown(" ", name) + _shown(" = ", value)
+            tags = (" (focused)" if el.get("focused") else "") + (" (under the pointer)" if n == under else "")
             if el.get("enabled") is False:
                 line += " (disabled)"
-            out.append(line if bare else f"{line} @{self._centre(el, space)}")
+            out.append(line + tags if bare else f"{line} @{self._centre(el, space)}{tags}")  # after the @: the run record's field cut needs it next
         return out + ([f"(texts left out, no room: {left})"] if left else [])
+
+    def twins_only(self) -> ElementTable:
+        """The table with only the elements a bare list numbers: what an answer on a bare turn may press by `#N`."""
+        items = list(self.elements.items())
+        keep = _twins(items, _spend(items, PROMPT_VALUE_CHARS, math.inf)[0])
+        return ElementTable(self.table, self.frame_seq, self.width, self.height, {n: self.elements[n] for n in keep})
 
     def _centre(self, el: dict, space: str) -> str:
         cx, cy = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2

@@ -6,6 +6,7 @@ Words go in as `input.speech`; what the Mac is told to do, and what Claude is as
 import asyncio
 import json
 import os
+import re
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,7 +27,7 @@ from freefall.config import Config
 from freefall.elements import parse_table
 from freefall.providers.base import ProviderError
 from freefall.recipes import Recipes
-from freefall.server import ears, listen
+from freefall.server import ears, listen, problems
 from freefall.server.listen import Screen, harmless
 
 WORDS = "summarize this thread for Anna"
@@ -74,13 +75,14 @@ async def play(mac, uid, timed):
         await say(mac, uid, text, final)
 
 
-def answer_slowly_or_badly(mac, *, slow_open_s=0.0, no_app=None):
-    """The Mac answers an `open` once the app has a window (`slow_open_s`), or says there is no app `no_app`."""
+def answer_slowly_or_badly(mac, *, slow_open_s=0.0, no_app=None, slow_scroll_s=0.0):
+    """The Mac answers an `open` once the app has a window (`slow_open_s`), or says there is no app `no_app`; a scroll after `slow_scroll_s`."""
     real = mac.send
 
     async def send(kind, **data):
         if kind == "computer.command.results":
             line = next(e for e in reversed(mac.events) if e.kind == "computer.commands").data["cmds"][0]["line"]
+            await asyncio.sleep(slow_scroll_s if line.startswith("scroll ") else 0.0)
             if line.startswith("open "):
                 await asyncio.sleep(slow_open_s)
                 if line == f'open "{no_app}"':
@@ -456,6 +458,7 @@ def test_scroll_a_lot_waits_for_the_last_words(monkeypatch):
 
     async def run():
         async with running_brain() as mac:
+            answer_slowly_or_badly(mac, slow_scroll_s=0.25)  # "a" arrives while the first notch is still running
             start = mac.mark()
             await play(mac, "u1", heard)
             await asyncio.sleep(0.8)
@@ -555,8 +558,18 @@ def test_an_unfinished_sentence_waits_for_the_rest(monkeypatch):
 
 def test_a_key_that_changed_nothing_says_its_own_reason():
     def failed(command, error):
-        return listen.step_failure(SimpleNamespace(timings=[SimpleNamespace(command=command, extra={"verdict": "allow", "error": error})]))
+        return problems.step_failure(SimpleNamespace(timings=[SimpleNamespace(command=command, extra={"verdict": "allow", "error": error})]))
 
     assert failed("press volumeup", "no_effect: This sound output has no volume Freefall can change.") == "This sound output has no volume Freefall can change"
     assert failed("scroll 1 1 0 9", "no_effect: the page did not move") == "the page did not move"
     assert failed("open \"X\"", "open_not_found") == "no app or folder by that name"
+
+
+def test_every_failure_is_said_in_plain_words_and_never_with_an_exception_name():
+    def failed(error):
+        return problems.step_failure(SimpleNamespace(timings=[SimpleNamespace(command="press x", extra={"verdict": "allow", "error": error})]))
+
+    for code in ("no_target_app", "off_target_element: the app is no longer in front", "target_changed", "element_disabled", "no_frame_mapping", "bad_command: no scroll", "no acknowledgement"):
+        assert re.fullmatch(r"[A-Za-z][A-Za-z ,]+", failed(code)), code  # a sentence, no underscore, no colon
+    assert failed("some_new_code: raw detail") == problems.UNKNOWN_STEP
+    assert "KeyError" not in problems.explain(KeyError("x")).words

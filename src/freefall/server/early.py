@@ -12,18 +12,22 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import re
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from os.path import commonprefix
 from typing import Any, Protocol
 
+from ..commands import closed_name
 from ..elements import ElementStore, ElementTable
 from ..providers.base import Ended, Provider
 from ..types import Frame, Message, ToolSpec
 
 # Its own list: a trailing "ok", "so" or "hey" can be the message.
 _TRAILING = re.compile(r"(?:(?:^|\s+)(?:please|um|okay|now))+$")
+_OPEN_END = re.compile(r"\b(?:to|the|a|an|my|of|how|me|where|and|in|on|at|for|with|say|saying|tell|ask|that|called|named|about|y|que|de|en|con|para)$", re.IGNORECASE)
+log = logging.getLogger("freefall.early")
 
 
 class Diverged(Exception):
@@ -41,6 +45,11 @@ class Started:
     frame: Frame
     table: ElementTable | None
     turn: Turn
+
+
+def open_ended(text: str) -> bool:
+    """The words stop on one that needs another ("send an email to"): they are not the end of his sentence."""
+    return _OPEN_END.search(text.strip(" .,!?")) is not None
 
 
 def words(text: str) -> tuple[str, ...]:
@@ -70,11 +79,11 @@ class _Held:
             self.moved.set()
 
     def complete(self) -> list[tuple[str, int]]:
-        """Finished lines (stripped, no blanks) with the text offset after each."""
+        """Finished lines (stripped, no blanks) with the text offset after each; a named line is finished at its closing quote."""
         out, pos = [], 0
         for raw in self.text.splitlines(keepends=True):
             pos += len(raw)
-            if not (raw.endswith(("\n", "\r")) or self.done):
+            if not (raw.endswith(("\n", "\r")) or self.done or closed_name(raw)):
                 break  # still being written
             if raw.strip():
                 out.append((raw.strip(), pos))
@@ -143,10 +152,11 @@ class EarlyStart:
         min_words: int = 3,
         fresh_s: float = 0.4,
         quiet_s: float = 0.0,
+        settle_s: float = 0.55,
         max_live: int = 3,
     ):
         self._ask, self._safe, self.min_words, self.max_live = ask, safe, min_words, max_live
-        self.fresh_s, self.quiet_s = fresh_s, quiet_s
+        self.fresh_s, self.quiet_s, self.settle_s = fresh_s, quiet_s, settle_s
         self._bg: set[asyncio.Task] = set()
         self._held: dict[tuple[str, ...], _Held] = {}  # in the order asked
         self._handed: _Held | None = None  # the one `take` gave away
@@ -169,6 +179,7 @@ class EarlyStart:
         gone = [*self._held.values(), *([self._handed] if self._handed else [])]
         self._held, self._handed, self._timer = {}, None, None
         self._last: float | None = None
+        self._made = self._off = 0  # asks sent and asks cancelled since the last `take`
         self._released: list[str] = []
         self._table: ElementTable | None = None
         self._ran: tuple[str, ...] = ()
@@ -187,10 +198,12 @@ class EarlyStart:
             if isinstance(held.error, Ended):  # a limit or sign-out is his whole request's answer
                 s = held.started
                 self._ended = Started(s.text, s.frame, None, _Failed(held.error))
+            self._off += 1
             self._cancel(held)  # failed while held: as if never asked
 
     def hear(self, text: str) -> None:
-        """Ask a partial at once when the last request is older than `fresh_s`; else once `quiet_s` passes with no newer words."""
+        """Ask a partial at once when the last request is older than `fresh_s`; else once `quiet_s` passes with no newer words.
+        Words that end open wait `settle_s` unchanged: a normal sentence is not over there."""
         self._purge()
         if self._timer:
             self._timer.cancel()  # newer words replace the ones that were waiting
@@ -198,10 +211,11 @@ class EarlyStart:
         key, loop = words(text), asyncio.get_running_loop()
         if len(key) < self.min_words or key in self._held:
             return
-        if self._last is not None and loop.time() - self._last <= self.fresh_s:
-            self._timer = loop.call_later(self.quiet_s, self._send, text, key)
-            return
-        self._send(text, key)
+        wait = self.settle_s if open_ended(text) else self.quiet_s if self._last is not None and loop.time() - self._last <= self.fresh_s else None
+        if wait is None:
+            self._send(text, key)
+        else:
+            self._timer = loop.call_later(wait, self._send, text, key)
 
     def _send(self, text: str, key: tuple[str, ...]) -> None:
         self._timer = None
@@ -214,7 +228,9 @@ class EarlyStart:
             return
         self._last = loop.time()
         self._held[key] = _Held(started)
+        self._made += 1
         while len(self._held) > self.max_live:
+            self._off += 1
             self._cancel(self._held.pop(next(iter(self._held))))
 
     def agreed(self) -> list[str]:
@@ -244,17 +260,22 @@ class EarlyStart:
         """The answer asked with these words, once it has written the lines `agreed` gave; the rest are cancelled."""
         self._purge()
         held = self._held.pop(words(text), None)
-        ran, ended = tuple(self._released), self._ended
+        ran, ended, made, off = tuple(self._released), self._ended, self._made, self._off
         gone = self._end()
         self._ran = ran
         for other in gone:
             self._cancel(other)
+        off += len(gone)
+        lines = tuple(line for line, _ in held.complete()) if held else ()
+        diverged = held is not None and lines[: len(ran)] != ran[: len(lines)]
+        if made:  # counts only: which asks were wasted, never his words
+            outcome = "ended" if ended else "none" if held is None else "diverged" if diverged else "taken"
+            log.info("early asks=%d cancelled=%d outcome=%s ran=%d", made, off + diverged, outcome, len(ran))
         if ended is not None:
             return ended
         if held is None:
             return None
-        lines = tuple(line for line, _ in held.complete())
-        if lines[: len(ran)] != ran[: len(lines)]:
+        if diverged:
             self._cancel(held)  # it cannot continue from what already ran
             return None
         self._handed = held

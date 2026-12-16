@@ -111,16 +111,16 @@ def repeatable(cmd: Command, *lists: ElementTable | None) -> str | None:
 
 
 def _named(verb: str, name: str, role: str, table: ElementTable | None, n: int) -> str | None:
-    """`press "Name"`; with the kind (`press checkbox "Name"`) when the name alone fits some other element than
-    element `n`; None when that still does not name `n`."""
-    if table is None or names.fits(names.Named(verb, name), table) in ([], [n]):
+    """`press "Name"`; with the kind (`press checkbox "Name"`) when the name alone does not fit exactly element `n`
+    (some other one, or none: a line that cannot bind is never saved); None when that still does not name `n`."""
+    if table is None or names.fits(names.Named(verb, name), table) == [n]:
         return f"{verb} {quote(name)}"
     line = f"{verb} {role} {quote(name)}"
     kind = names.named(line)  # the form names.py reads, or not at all
     return line if kind == names.Named(verb, name, role) and names.fits(kind, table) == [n] else None
 
 
-def _looks(table: ElementTable | None) -> tuple | None:
+def looks_of(table: ElementTable | None) -> tuple | None:
     """What a list shows, without the numbers and places of its elements."""
     return None if table is None else tuple(tuple(sorted((k, v) for k, v in el.items() if k not in GEOMETRY)) for el in table.elements.values())
 
@@ -137,7 +137,7 @@ class Answers:
         """The dispatch queue for the answer written for this frame and list. The same screen is the same list and
         the same picture (a clock's pixels are a new picture); with no list there is no way to tell, so it never is.
         Not `live` (dry run: the screen never changes): a plain pass-through."""
-        looks = _looks(table)
+        looks = looks_of(table)
         was, before = self.screen or (None, None)
         self.screen = (looks, frame)
         same = before is not None and table is not None and looks == was and (

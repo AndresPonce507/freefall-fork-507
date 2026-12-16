@@ -78,9 +78,23 @@ extension Executor {
         var summary: () -> [String: String]
         /// Walks the parents over IPC, so it runs only when step 2 needs it.
         var inWebArea: () -> Bool
+        /// What `select` needs: the selected range and text, and a way to set the range.
+        var selectedRange: () -> CFRange? = { nil }
+        var selectedText: () -> String? = { nil }
+        var setSelectedRange: (CFRange) -> Bool = { _ in false }
 
         init(_ node: AXNode) {
             isSecure = node.isSecure
+            selectedRange = {
+                guard let v = node.attr(kAXSelectedTextRangeAttribute), CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
+                var r = CFRange()
+                return AXValueGetValue(v as! AXValue, .cfRange, &r) ? r : nil
+            }
+            selectedText = { node.string(kAXSelectedTextAttribute) }
+            setSelectedRange = { range in
+                var r = range
+                return AXValueCreate(.cfRange, &r).map { node.set(kAXSelectedTextRangeAttribute, $0) } ?? false
+            }
             inWebArea = { TypingPlan.isWeb(focused: node, pid: node.pid) }
             readValue = { node.value }
             isSettable = { node.isSettable($0) }
@@ -90,8 +104,12 @@ extension Executor {
 
         init(isSecure: Bool = false, readValue: @escaping () -> String?, isSettable: @escaping (String) -> Bool,
              set: @escaping (String, String) -> Bool, summary: @escaping () -> [String: String] = { ["role": "AXTextArea"] },
-             inWebArea: @escaping () -> Bool = { false })
+             inWebArea: @escaping () -> Bool = { false }, selectedRange: @escaping () -> CFRange? = { nil },
+             selectedText: @escaping () -> String? = { nil }, setSelectedRange: @escaping (CFRange) -> Bool = { _ in false })
         {
+            self.selectedRange = selectedRange
+            self.selectedText = selectedText
+            self.setSelectedRange = setSelectedRange
             self.inWebArea = inWebArea
             self.isSecure = isSecure
             self.readValue = readValue
@@ -183,6 +201,49 @@ extension Executor {
         obs["value"] = after
         obs["exact"] = Exact.yes.rawValue
         return ExecOutcome(ok: true, via: via, postedAt: t, observed: obs, planned: planned)
+    }
+
+    /// Where `text` stands in `value`, case apart: the one place it does (`last`: the end of the field, blanks after it do not count); nil when it is
+    /// nowhere, in two places, or (`last`) not at the end.
+    static func selectionRange(of text: String, in value: String, last: Bool) -> CFRange? {
+        let ns = value as NSString, options: NSString.CompareOptions = [.caseInsensitive]
+        if last {
+            let end = (value.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).length
+            let r = ns.range(of: text, options: options.union([.backwards, .anchored]), range: NSRange(location: 0, length: end))
+            return r.location == NSNotFound ? nil : CFRange(location: r.location, length: r.length)
+        }
+        let first = ns.range(of: text, options: options)
+        guard first.location != NSNotFound else { return nil }
+        let rest = NSRange(location: first.location + 1, length: ns.length - first.location - 1)
+        return ns.range(of: text, options: options, range: rest).location == NSNotFound ? CFRange(location: first.location, length: first.length) : nil
+    }
+
+    /// `select "text"`: the text is taken as the selection of the focused field, so the next `type` replaces it. It counts only when the field then
+    /// reports exactly that text selected: an editor that ignores the range (Chromium) keeps its own and the step fails, the old selection put back.
+    func selectText(_ text: String, last: Bool, field: AXTextField) -> ExecOutcome {
+        func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: "select_failed: \(why)", via: "none") }
+        guard !field.isSecure, field.isSettable(kAXSelectedTextRangeAttribute), let value = field.readValue() else { return fail("this field cannot be selected in") }
+        guard let range = Self.selectionRange(of: text, in: value, last: last) else {
+            return fail(last ? "the field no longer ends with it" : "it is not in the field exactly once")
+        }
+        let before = field.selectedRange(), t = clock.now()
+        let want = (value as NSString).substring(with: NSRange(location: range.location, length: range.length))
+        let maxPolls = max(0, Int((axTypeSettleTimeout * 1000 / 10).rounded()))
+        _ = field.setSelectedRange(range)
+        for attempt in 0...maxPolls {
+            if field.selectedText() == want { return ExecOutcome(ok: true, via: "ax-select", postedAt: t, observed: field.summary().filter { $0.key != "value" }) }
+            if attempt < maxPolls { axTypeSleep(10_000) }
+        }
+        if let before { _ = field.setSelectedRange(before) }
+        return fail("the app ignored the selection")
+    }
+
+    /// `select` in the app typing goes to: nothing is selected in dry-run, and in drive only where the keys would land.
+    func selectInFocus(_ text: String, last: Bool) -> ExecOutcome {
+        if mode == .dryRun { return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now()) }
+        if mode == .drive, let why = driveKeyRefusal() { return ExecOutcome(ok: false, error: why, via: "none") }
+        guard let pid = targetPID(at: nil), let field = typing.field(pid) else { return ExecOutcome(ok: false, error: "select_failed: no text field has the focus", via: "none") }
+        return selectText(text, last: last, field: field)
     }
 
     /// AX before events: a left click presses or focuses, `type` inserts, Return and Escape confirm and cancel.

@@ -1,7 +1,7 @@
 """Reflex: an open tab by its name or its site, and a menu item with no shortcut."""
 
 from freefall.elements import ElementTable
-from freefall.reflex import Reflex, find
+from freefall.reflex import Reflex, clauses, find
 
 
 def _screen(*roles_and_names: tuple[str, str]) -> ElementTable:
@@ -21,6 +21,8 @@ def test_go_to_a_site_presses_its_open_tab_not_a_new_one():
     old = _screen(("AXTab", "New Tab"), ("AXTab", "Chats - WhatsApp"))
     assert find("open a new tab", table=old, size=(1440, 900), app="Google Chrome") == Reflex(("press cmd+t",), "instant", True)
     assert find("open whatsapp", table=old, size=(1440, 900), app="Google Chrome").kind == "instant"  # the app, not a page
+    assert clauses("new tab and then go to youtube") == ["new tab", "open youtube"]  # in the new tab, not the one that shows it
+    assert clauses("new tab then go to the next result") == ["new tab", "go to the next result"]
     two = _screen(("AXTab", "Inbox - Gmail"), ("AXTab", "Sent - Gmail"))
     assert find("go to gmail", table=two, size=(1440, 900), app="Google Chrome").kind == "instant"  # two: not a guess
 

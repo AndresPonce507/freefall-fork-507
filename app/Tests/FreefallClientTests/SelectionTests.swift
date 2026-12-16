@@ -27,6 +27,8 @@ import Testing
         ("resume los párrafos seleccionados", .selection), ("responde con lo que acabo de copiar", .clipboard),
         ("Traduce la selección", .selection), ("lee lo que seleccioné, resaltado", .selection),
         ("select all", []), ("copy this", []), ("selecciona todo", []), ("scroll down", []),
+        ("what does this mean", .ifAny), ("read this", .ifAny), ("reply to this", .ifAny), ("qué significa esto", .ifAny),
+        ("click this", []), ("scroll this", []),
     ]
 
     @Test func theWordsHeReallySaysInBothLanguagesAskForWhatTheyNeed() {

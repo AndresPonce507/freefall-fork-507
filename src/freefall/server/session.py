@@ -14,8 +14,9 @@ from pathlib import Path
 
 from PIL import Image
 
-from .. import instant, issues, overheard, quick
+from .. import edit, instant, issues, overheard, quick
 from ..brain import BrainConfig
+from ..brain.app_hints import tips
 from ..commands import PIXELS
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
@@ -26,7 +27,7 @@ from ..tasks import TaskStore
 from ..elements import ElementStore
 from ..issues_clean import shown_title
 from ..types import Frame
-from . import ears, handlers, keep, listen, recent, selected
+from . import ears, handlers, keep, listen, problems, recent, selected
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 from .resume import Resume
 
@@ -67,7 +68,7 @@ class Session:
         self.stopped, self.sent = set(), {}  # sent: task id -> the row the app last got, so a task is told only when it changed
         self.state = {}
         self.held = set()
-        self.status = "Listening"
+        self.status, self.detail = "Listening", None
         self.fresh_after = None
         self.capture = None
         self.display = 0
@@ -92,6 +93,7 @@ class Session:
         self.menu, self.menu_app, self.front = [], None, None  # the front app's menu shortcuts, and its name (C4, C5)
         self.last_run, self.problem = [], None  # the lines the newest local run executed; why the newest task did not finish
         self.claude_ask = None  # listen.Request: the newest request Claude was given; None once the Mac ran something alone
+        self.last_local = None  # listen.Request: what the Mac then ran alone, so "no, the other one" still has its words and steps
         self.front_hints = ()  # facts about the front app, picked by its name, bundle and window title (app_hints)
         self.recipes = Recipes(Path(cfg.data_dir) / "recipes.json")
         self.ears = ears.Ears(self)
@@ -127,8 +129,8 @@ class Session:
     async def label(self, value, detail=None):
         if value in ("Paused", "Listening"):
             self.held.clear()
-        if value != self.status:
-            self.status = value
+        if (value, detail) != (self.status, self.detail):
+            self.status, self.detail = value, detail
             await self.emit("computer.label.updated", label=value, **({"detail": detail} if detail else {}))
 
     async def request(self, key, kind, timeout, **data):
@@ -331,7 +333,6 @@ class Session:
             tasks=self.tasks,
             gate=WireGate(self, decision),
             printer=lambda _: None,
-            cursor=(lambda: (p["x"], p["y"])) if (p := self.request_pointer) else None,  # the stream draws no pointer: Claude reads it as text
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=None if self.local else self.elements,
             menu=lambda: self.menu if self.menu_app == self.front else (),
@@ -348,6 +349,8 @@ class Session:
                 background=self.mode == "background",
             ),
         )
+        b.cursor_in = self.pointer_px  # the stream draws no pointer: Claude reads it as text
+        b.tips = lambda: tips(self.front, self.front_hints)
         if state_hint := {k: v for k, v in self.state.items() if k != "drive_consent"}:
             b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
         if guide and self.guide_history:
@@ -374,17 +377,14 @@ class Session:
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
-        # Instant commands ("scroll down", "next tab", ...) run without a model.
-        # A task re-activated from the list or sent to a named provider is
-        # always planned by the model.
+        # Instant commands ("scroll down", "next tab") run without a model; a task from the list or a named provider is always planned.
         if key is None and provider is None and first is None and not ran and not asked:
             if (took := await self.resume.hear(text)) is not None:  # "continue", "try again"
                 return took
-            intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now(), app=self.front, menu=self.menu if self.menu_app == self.front else (), listed=quick.names(self.elements.latest))
+            intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now(), app=self.front, menu=self.menu if self.menu_app == self.front else (), listed=quick.names(self.elements.latest)) or edit.fix(text, self.acted, self.clock.now())
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider)
-        # A scripted planner (fake:demo and friends) replays fixed clicks and
-        # keys without looking at the screen: never let them reach a real app.
+        # A scripted planner (fake:demo) replays fixed clicks without looking at the screen: never let it reach a real app.
         if scripted(provider or self.cfg.provider) and not self.scripted_ok(mode or self.mode):
             raise DryRunOnly()
         previous = self.mode
@@ -394,7 +394,7 @@ class Session:
         except Exception:
             self.mode = previous
             raise
-        b.hints.extend((*self.front_hints, *self.recent.hint()))
+        b.hints.extend(self.recent.hint())
         if ran:
             b.hints.append(self.resume.told(ran) or listen.told(ran))
         if asked:  # the first turn only; not in the task, the log or the recipes
@@ -436,7 +436,7 @@ class Session:
         # "asked": the model put a question to the user (spoken as a say
         # line); the user answers with a new request. Not a failure.
         if result.status not in ("done", "asked"):
-            return listen.not_done(result, listen.step_failure(b), t.title)
+            return problems.not_done(result, problems.step_failure(b), t.title)
         return None
 
     async def _job(self, t, work, quiet=False):
@@ -446,7 +446,7 @@ class Session:
             async with asyncio.timeout(self.cfg.max_seconds):
                 problem = await work
         except Exception as exc:
-            problem = listen.explain(exc, t.title)
+            problem = problems.explain(exc, t.title)
             self.tasks.note(problem.words, t.id)
             self.telemetry and self.telemetry.event("task_failed", **issues.crash(exc))  # the real error, not only the words he hears
         self.resume.ended(t.id, problem)
@@ -467,7 +467,7 @@ class Session:
         t = self.tasks.add(text, activate=True)
         self.telemetry and self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
         self.stopped.discard(t.id)
-        self.current, self.claude_ask = t.id, None
+        self.current, self.claude_ask, self.last_local = t.id, None, None
         self.job = asyncio.create_task(listen.instant_job(self, t, intent, decider))
         return self.describe(t)
 
@@ -491,10 +491,12 @@ class Session:
         t = self.tasks.add(text, activate=True)
         self.telemetry and self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=listen.kind_of(lines))  # a failed step carries no earlier request
         self.stopped.discard(t.id)
-        self.current, self.last_run, self.claude_ask = t.id, [], None
+        self.current, self.last_run, self.claude_ask, self.last_local = t.id, [], None, None
         self.job = asyncio.create_task(self._job(t, keep.work(self, t, lines, None, table), quiet))
         try:
-            return await self.job
+            ok = await self.job
+            self.last_local = listen.Request(text, tuple(self.last_run), None, self.clock.now(), self.clock.now(), "done" if ok else "failed")
+            return ok
         except asyncio.CancelledError:
             if asyncio.current_task().cancelling():
                 raise
@@ -512,7 +514,7 @@ class Session:
         await b.raw(lines)
         self.last_run = listen.ran_by(b)
         self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
-        why = listen.step_failure(b) or ("stopped" if len(b.timings) < len(lines) else None)
+        why = problems.step_failure(b) or ("stopped" if len(b.timings) < len(lines) else None)
         return listen.unrun(t.title, why, lines[len(self.last_run):], end_ok and keep.at_end(b, why))
 
     async def ax_query(self):

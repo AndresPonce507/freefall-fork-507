@@ -23,6 +23,7 @@ from ..commands import (
 )
 from ..elements import (
     ACTIONABLE,
+    EDITABLE,
     PROMPT_VALUE_CHARS,
     TEXT_ROLES,
     ElementStore,
@@ -112,7 +113,9 @@ def _goes_on(rest: str, role: str) -> bool:
 
 
 def fits(n: Named, table: ElementTable) -> list[int]:
-    """The elements that answer to the name; with no role word, a field wins for type and focus, a button for a press."""
+    """The elements that answer to the name; type only a box that takes text, with no role word a field wins for focus, a button for a press."""
+    if n.verb == "type":  # only a box that takes text; the guard still refuses a secret one
+        return _fits(n, table, EDITABLE)
     if n.role is not None:
         return _fits(n, table, None)
     if n.verb != "press":

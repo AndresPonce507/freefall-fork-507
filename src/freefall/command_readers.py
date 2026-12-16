@@ -37,6 +37,8 @@ from .commands import (
 _NUM = r"-?[0-9]+(?:\.[0-9]+)?"
 _ELEMENT = re.compile(r"#([0-9]{1,6})\b(.*)$", re.DOTALL)
 _RIGHT_CLICKS = {"rightclick", "right_click"}
+_LEADS = {"find": r"file\s+", "menu": "", "select": r"(?:last\s+)?"}  # what may come before the quoted text of a reach line
+_REACH = {"find": ("file_find", "find file"), "menu": ("menu_run", "menu"), "select": ("select", "select")}
 
 
 def _unterminated_quote(text: str) -> bool:
@@ -445,18 +447,17 @@ def _read_seek(c: Line) -> Parsed | None:
 
 
 def _read_reach(c: Line) -> Parsed | None:
-    """`find file "name"` and `menu "A > B"`: one quoted argument, kept exactly; any other `find` is the seek line."""
-    finding = c.verb == "find"
-    lead = re.match(r"file\s+", c.rest, re.IGNORECASE) if finding else None
-    if finding and not lead:
+    """`find file "name"`, `menu "A > B"` and `select [last] "text"`: one quoted argument, kept exactly; any other `find` is the seek line."""
+    lead = re.match(_LEADS[c.verb], c.rest, re.IGNORECASE)
+    if not lead:
         return _read_seek(c)
-    arg = c.rest[lead.end():] if lead else c.rest
+    arg, what = c.rest[lead.end():], _REACH[c.verb][1]
     if not _is_quoted(arg):
-        return None if c.capitalised else c.bad(f"{'find file' if finding else 'menu'} needs a quoted name")
+        return None if c.capitalised else c.bad(f"{what} needs a quoted name")
     text = _unquote(arg)
     if not (text.strip() and len(text) <= MAX_OPEN_CHARS and text.isprintable()):
         return c.bad(f"{c.verb} needs 1-{MAX_OPEN_CHARS} printable characters")
-    return c.ok("file_find" if finding else "menu_run", {"text": text})
+    return c.ok(_REACH[c.verb][0], {"text": text, **({"last": bool(lead.group().strip())} if c.verb == "select" else {})})
 
 
 def _read_wait(c: Line) -> Parsed | None:
@@ -490,7 +491,7 @@ def _read_task(c: Line) -> Parsed | None:
 READERS: dict[str, Callable[[Line], Parsed | None]] = {
     "move": _read_move, "double": _read_move, "click": _read_click, "drag": _read_drag,
     "scroll": _read_scroll, "inspect": _read_inspect, "press": _read_press, "focus": _read_focus,
-    "hold": _read_hold, "release": _read_hold, "wait": _read_wait, "find": _read_reach, "menu": _read_reach, "task": _read_task,
+    "hold": _read_hold, "release": _read_hold, "wait": _read_wait, "find": _read_reach, "menu": _read_reach, "select": _read_reach, "task": _read_task,
     "type": _read_type, "say": _read_text, "done": _read_text, "note": _read_text, "open": _read_text,
     "point": _read_point, "ink": _read_ink, "circle": _read_shape, "arrow": _read_shape,
     "highlight": _read_shape, "clear": _read_clear,

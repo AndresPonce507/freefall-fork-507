@@ -37,3 +37,18 @@ import Testing
         #expect(FileFind.find("invoice", home: home) { _, _ in hits } == ["/Users/alex/Downloads/invoice.pdf"])
     }
 }
+
+@Suite struct FileFindKindTests {
+    private let home = "/Users/alex"
+    private func hit(_ path: String, _ age: TimeInterval) -> FileHit { FileHit(path: path, modified: Date(timeIntervalSince1970: 1_000_000 - age)) }
+
+    @Test func newestDownloadLooksOnlyInDownloadsForDocumentsAndAKindIsAType() {
+        var seen: (query: String, scope: String)?
+        let hits = [hit("/Users/alex/Downloads/setup.dmg", 1), hit("/Users/alex/Downloads/run.py", 2), hit("/Users/alex/Downloads/b.pdf", 3)]
+        let paths = FileFind.find("newest download", home: home) { q, s in seen = (q, s); return hits }
+        #expect(paths == ["/Users/alex/Downloads/b.pdf"])
+        #expect(seen?.scope == home + "/Downloads" && seen?.query.contains("$time.today(-30)") == true)
+        #expect(FileFind.query(for: "invoice pdf") == "kMDItemFSName == \"*invoice*\"cd && kMDItemContentTypeTree == \"com.adobe.pdf\"")
+        #expect(FileFind.query(for: "newest") == nil)
+    }
+}

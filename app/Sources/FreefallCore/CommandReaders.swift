@@ -261,21 +261,24 @@ extension CommandParser {
         return l.ok(l.verb == "hold" ? .hold(key: key) : .release(key: key))
     }
 
-    /// `find file "name"` and `menu "A > B"`: one quoted argument, kept exactly. Any other `find` is the brain's own seek line.
+    /// `find file "name"`, `menu "A > B"` and `select [last] "text"`: one quoted argument, kept exactly. Any other `find` is the brain's own seek line.
     static func readReach(_ l: Line) -> ParsedLine? {
-        let finding = l.verb == "find"
-        var arg = l.rest
-        if finding {
-            guard let lead = l.rest.range(of: #"^file\s+"#, options: [.regularExpression, .caseInsensitive]) else { return nil }
-            arg = String(l.rest[lead.upperBound...])
-        }
-        guard isQuoted(arg) else { return l.capitalised ? nil : l.bad("\(finding ? "find file" : "menu") needs a quoted name") }
+        let pattern = ["find": #"^file\s+"#, "select": #"^last\s+"#][l.verb]  // what may come before the quoted text
+        let lead = pattern.flatMap { l.rest.range(of: $0, options: [.regularExpression, .caseInsensitive]) }
+        if l.verb == "find", lead == nil { return nil }
+        let arg = lead.map { String(l.rest[$0.upperBound...]) } ?? l.rest
+        let what = l.verb == "find" ? "find file" : l.verb
+        guard isQuoted(arg) else { return l.capitalised ? nil : l.bad("\(what) needs a quoted name") }
         let text = unquote(arg)
         let printable = !text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
         guard !text.trimmingCharacters(in: space).isEmpty, text.unicodeScalars.count <= maxOpenChars, printable else {
             return l.bad("\(l.verb) needs 1-\(maxOpenChars) printable characters")
         }
-        return l.ok(finding ? .findFile(name: text) : .menuRun(spec: text))
+        switch l.verb {
+        case "find": return l.ok(.findFile(name: text))
+        case "select": return l.ok(.selectText(text: text, last: lead != nil))
+        default: return l.ok(.menuRun(spec: text))
+        }
     }
 
     static func readWait(_ l: Line) -> ParsedLine? {

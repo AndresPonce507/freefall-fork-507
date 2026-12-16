@@ -18,6 +18,7 @@ protocol Microphone: AnyObject {
 /// What Talk needs from the Mac's session. `ClientSession` is the real one.
 protocol TalkSession: AnyObject {
     var speaking: Bool { get }
+    var spokenLine: String { get }
     var namesOnScreen: [String] { get }
     func setActive(_ on: Bool)
     func resumeInput()
@@ -26,7 +27,10 @@ protocol TalkSession: AnyObject {
 }
 
 extension MicStreamer: Microphone {}
-extension ClientSession: TalkSession { var speaking: Bool { speaker?.speaking ?? false } }
+extension ClientSession: TalkSession {
+    var speaking: Bool { speaker?.speaking ?? false }
+    var spokenLine: String { speaker?.spokenLine ?? "" }
+}
 
 /// A ready ear (made and started), or nil: this Mac has none (Dictation is off, not allowed or not installed).
 /// The two handlers are set on the ear before it starts.
@@ -39,7 +43,8 @@ typealias Later = (_ seconds: TimeInterval, _ work: @escaping () -> Void) -> () 
 
 /// One press of ⌘R to the next: the microphone, the ear and the session. Main thread only.
 ///
-/// While on, the microphone feeds the ear and every text it gives goes to the session as it comes.
+/// While on, the microphone feeds the ear and every text it gives goes to the session as it comes
+/// (while Freefall speaks, only his stop word: see TalkEcho).
 /// Sound that comes before the ear is ready is kept and fed first. An ear that fails is replaced at once
 /// with the microphone still open; a second failure with no word between, or no ear in `earSeconds`,
 /// closes it and says so. His sound never leaves the Mac. What he says while there is no session waits
@@ -65,6 +70,7 @@ final class Talk {
     static let cantHear = "Freefall can't hear you right now. Press \(Freefall.talkShortcut) to try again."
     static let noDictation = "Freefall can't hear you. Turn on Dictation and allow Speech Recognition for Freefall in System Settings."
     static let micFailed = "The microphone stopped. Press the shortcut to try again."
+    static let quietClosed = "The microphone closed after five quiet minutes. Press \(Freefall.talkShortcut) to talk again."
     static let missed = "Freefall missed that. Say it again."
     static let engineLost = "Freefall lost its engine. Press \(Freefall.talkShortcut) and say it again."
 
@@ -74,25 +80,33 @@ final class Talk {
     var onPhase: (Phase) -> Void = { _ in }
     var onLevel: (Double) -> Void = { _ in }
     var onError: (String) -> Void = { _ in }
+    /// His words as the ear gives them (partial or final), for the capsule.
+    var onWords: (String, Bool) -> Void = { _, _ in }
+    /// Names of apps for the ear to hear right, running ones first.
+    var appNames: () -> [String] = { [] }
+    var onNotice: (String) -> Void = { _ in }
 
     private(set) var open = false
-    private var partial = false
+    var partial = false
+    var partialText = ""  // the unfinished utterance last sent
+    var wasSpeaking = false
     private let waiting = Outbox<Said>()
     private let mic: Microphone
     private let makeEar: EarMaker
     private let later: Later
     /// The ear in use; nil while the first or a replacement is on its way.
-    private var ear: Ear?
+    var ear: Ear?
     /// Which ear is wanted now; an older one's readiness and errors are ignored.
-    private var attempt = 0
+    private(set) var attempt = 0
+    var retired = 0  // ears up to this one were thrown away on purpose: a text they still held is ignored
     /// Ears lost in a row with no word between.
     private var failures = 0
     private var kept: [Data] = []
-    private var finishAsked = false
+    var finishAsked = false
     /// He pressed again while the last words were finishing: the microphone opens when they have closed.
     private var again = false
-    private var generation = 0
-    private var utterance = 1
+    var generation = 0
+    var utterance = 1
     private var sentWords = false
     private var cancelSilence: (() -> Void)?
     private var cancelDeaf: (() -> Void)?
@@ -131,6 +145,7 @@ final class Talk {
         sentWords = false
         quiet = 0
         tail = false
+        wasSpeaking = false
         attach()
         armSilence()
         onPhase(.listening)
@@ -201,8 +216,9 @@ final class Talk {
     // MARK: - Sound and words
 
     private func chunk(_ data: Data, _ g: Int) {
-        guard g == generation, open, session()?.speaking != true else { return }  // never what Freefall says itself
-        if let ear { ear.feed(data) } else { kept.append(data) }
+        guard g == generation, open else { return }
+        syncVoice()
+        if let ear { ear.feed(data) } else if session()?.speaking != true { kept.append(data) }  // never kept: it would come back as his words
     }
 
     private func level(_ l: Double, _ g: Int) {
@@ -210,18 +226,18 @@ final class Talk {
         onLevel(l)
     }
 
-    private func wantEar(_ g: Int) {
+    func wantEar(_ g: Int) {
         attempt += 1
         let a = attempt
         makeEar(
-            session()?.namesOnScreen ?? [],
-            { [weak self] text, final in DispatchQueue.main.async { self?.heard(text, final, g) } },
+            Self.hints(screen: session()?.namesOnScreen ?? [], apps: appNames()),
+            { [weak self] text, final in DispatchQueue.main.async { if let self, a > self.retired { self.heard(text, final, g) } } },
             { [weak self] _ in DispatchQueue.main.async { self?.earFailed(g, a) } }
         ) { [weak self] ear in self?.earReady(ear, g, a) }
     }
 
     /// No ear by the limit: he is told and it closes. Started once, when the first ear is wanted or one is lost.
-    private func armDeaf(_ g: Int) {
+    func armDeaf(_ g: Int) {
         guard cancelDeaf == nil else { return }
         cancelDeaf = later(Self.earSeconds) { [weak self] in
             guard let self, g == self.generation, self.ear == nil else { return }
@@ -241,8 +257,20 @@ final class Talk {
     }
 
     private func heard(_ text: String, _ final: Bool, _ g: Int) {
-        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard g == generation, open, !words.isEmpty else { return }  // his words, even if Freefall has begun to speak
+        var words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard g == generation, open, !words.isEmpty else { return }
+        syncVoice()
+        var final = final
+        if session()?.speaking == true {
+            guard let passed = overVoice(words) else { return }
+            words = passed
+            final = true
+        }
+        deliver(words, final)
+    }
+
+    /// His words go to the session (or wait for it).
+    func deliver(_ words: String, _ final: Bool) {
         armSilence()
         quiet = 0
         let stops = UtteranceText.isStop(words)  // the engine's stop words (`UtteranceText.stops`): said alone, they always get through
@@ -252,7 +280,9 @@ final class Talk {
             return
         }
         failures = 0
+        onWords(words, final)
         partial = !final
+        partialText = final ? "" : words
         let said = Said(utterance: "u_\(utterance)", text: words, final: final)
         if final { utterance += 1 }
         guard let s = session() else { return waiting.hold(said) }
@@ -324,6 +354,7 @@ final class Talk {
             if self.keepActive(), self.quiet < Self.taskHoldSeconds { return self.armSilence() }  // a task runs: stay on, count again later
             self.sentWords = false
             self.shutDown(.idle)
+            self.onNotice(Self.quietClosed)
         }
     }
 
@@ -391,21 +422,6 @@ final class Talk {
         for await _ in done { break }
         timer.cancel()
     }
-
-    /// True when the Mac's default microphone is a Bluetooth device.
-    static func defaultInputIsBluetooth() -> Bool {
-        var device = AudioObjectID(0)
-        var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr else { return false }
-        var transport = UInt32(0)
-        size = UInt32(MemoryLayout<UInt32>.size)
-        address.mSelector = kAudioDevicePropertyTransportType
-        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &transport) == noErr else { return false }
-        return transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
-    }
 }
 
 extension AppState {
@@ -418,11 +434,17 @@ extension AppState {
             return TalkKey.working(tasks: tasks, session: brainSession, connected: status == .connected)
         }
         t.onLevel = { [weak self] in self?.overlay.model.setMicLevel($0) }
+        t.appNames = { Self.appNames() }
+        t.onWords = { [weak self] words, _ in
+            guard let self, let shown = Talk.shown(words, passwordApp: session?.passwordAppInFront ?? false, capturable: overlay.visibleToCapture) else { return }
+            overlay.model.transcript(shown)
+        }
         mic.onIdleChange = { [weak t] in t?.prepareMic() }
         t.onError = { [weak self] why in
             self?.talkError = why
             self?.overlay.model.showError(why)
         }
+        t.onNotice = { [weak self] in self?.overlay.model.say($0) }
         t.onPhase = { [weak self] phase in
             guard let self else { return }
             listening = phase == .listening

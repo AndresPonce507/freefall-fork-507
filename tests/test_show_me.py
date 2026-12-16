@@ -171,3 +171,31 @@ def test_turning_freefall_on_gets_a_process_ready_for_the_pointing_prompt(monkey
             await wait_until(lambda: system_prompt(elements=True, guide=True) in claude.warmed, what="the pointing prompt warmed")
 
     asyncio.run(run())
+
+
+def test_how_do_i_where_is_and_what_next_are_teaching_but_a_mention_is_not():
+    from freefall.server.listen import show_only
+
+    for said in ("how do I crop a photo", "okay, where is the export button", "well what next", "what do I do now"):
+        assert show_only(said), said
+    for said in ("type how do I crop a photo", "tell her what next", "show", "the show goes on"):
+        assert not show_only(said), said
+
+
+def test_how_do_i_points_and_what_next_goes_on_from_the_lesson_and_neither_clicks(monkeypatch):
+    claude = Spy(answer='point #2 "Reply All"\ndone "Click Reply All"\n', delay_s=0.05)
+    use_claude(monkeypatch, claude)
+
+    async def run():
+        async with running_brain() as mac:
+            start = mac.mark()
+            await say(mac, "u1", "how do I reply to everyone", final=True)
+            await wait_until(lambda: any(x.startswith("point") for x in mac.lines(start)), what="the point")
+            await asyncio.sleep(QUIET_FOR)
+            await say(mac, "u2", "okay what next", final=True)
+            await wait_until(lambda: len(claude.seen) == 2, what="the second ask")
+            await asyncio.sleep(QUIET_FOR)
+            assert pointed(claude) == [True, True] and "how do I reply to everyone" in claude.seen[1]
+            assert not [x for x in mac.lines(start) if x.startswith("press")]
+
+    asyncio.run(run())

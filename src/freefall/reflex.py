@@ -15,10 +15,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from . import article, instant, quick
+from . import article, files_said, instant, quick
 from .act.keys import parse_combo
 from .commands import element_name, parse_line, quote
 from .elements import ACTIONABLE, TEXT_ROLES, ElementTable
+from .reflex_words import CLOSING, ONE_WAY, ORDINALS, SAME_THING
 from .safety.offline import BROWSERS, judge_name, offline_verdict
 from .textfold import fold
 
@@ -50,25 +51,6 @@ KINDS = {  # the kind of thing a word names: said or named, it never counts as p
 FREE_KINDS = frozenset({"chat", "file", "article", "video"})  # a name that lacks one of these loses nothing
 FILLERS = frozenset({"one", "ones", "with", "con", "de"})
 STOP_WORDS = ARTICLES | ROLE_NOUNS | FILLERS | KINDS.keys()
-ORDINALS = frozenset({"first", "second", "third", "fourth", "fifth", "last", "next", "previous", "other", "another", "same", "primer", "primero", "otro", "otra"})
-CLOSING = frozenset({"close", "quit", "exit", "cerrar", "cierra", "salir"})
-SAME_THING = (  # everyday words for one button or menu item
-    ("refresh", "reload", "reload page", "refresh page", "recarga", "recarga pagina", "recargar", "recargar pagina", "actualizar",
-     "actualizar pagina", "volver a cargar", "volver a cargar la pagina"),
-    ("new email", "new mail", "new message", "compose", "compose email", "compose new email", "compose new mail", "compose new message",
-     "write new email", "nuevo correo", "nuevo mensaje", "redactar", "redactar correo", "redactar nuevo correo"),
-    ("check mail", "check email", "check for new mail", "check new mail", "get mail", "get new mail", "revisa correo", "revisar correo",
-     "obtener correo nuevo", "obtener correo", "buscar correo nuevo"),
-    ("full screen", "fullscreen", "enter full screen", "pantalla completa", "entrar en pantalla completa"),
-    ("preferences", "settings", "preferencias", "ajustes", "configuracion"),
-    ("undo", "deshacer", "deshaz"), ("redo", "rehacer", "rehaz"), ("copy", "copia", "copiar"), ("paste", "pega", "pegar"), ("cut", "corta", "cortar"),
-    ("select all", "selecciona todo", "seleccionar todo"), ("reply", "responde", "responder"), ("send", "enviar", "envia"),
-)
-ONE_WAY = {  # "archive this email" is the Archive button, and never Delete
-    "archive email": ("archive",), "archive mail": ("archive",), "delete email": ("delete",), "delete mail": ("delete",),
-    "archivar correo": ("archivar",), "archiva correo": ("archivar",),
-    "eliminar correo": ("eliminar",), "elimina correo": ("eliminar",), "borrar correo": ("borrar",), "borra correo": ("borrar",),
-}
 FOCUS_SEARCH_WORDS = frozenset({"search", "search field", "the search field"})
 PRESS_VERBS = (
     r"(?:click|press|tap|hit|push|select|choose|pick|toggle|activate|add|start"
@@ -94,6 +76,9 @@ _PLAIN_QUERY = re.compile(r"\w+(?:[ '\-]\w+)*")  # words only: no address, no sc
 _NO_KINDS: frozenset[str] = frozenset()
 _ROLE_KINDS = {"AXTab": frozenset({"tab"})}
 _TITLE_END = re.compile(r"\s+[-|–—]\s+")  # a page title ends in its site: "Inbox (3) - Gmail"
+_HINT = re.compile(r"\s*(?:\([^()]{1,12}\)|\bkeyboard shortcut \S+)\s*$", re.IGNORECASE)  # "Pause (k)": the key it shows is not its name
+_BARE = frozenset({"skip"})  # a player's one button, said alone
+_HISTORY = {"undo": "undo", "deshacer": "undo", "deshaz": "undo", "redo": "redo", "rehacer": "redo", "rehaz": "redo"}
 _COUNT = re.compile(r"^\(\d+\)\s*")
 PAGE_MENUS = frozenset({"history", "historial", "bookmarks", "marcadores", "open recent", "abrir recientes"})  # lists of pages, not commands
 
@@ -131,12 +116,12 @@ def find(text: str, *, table: ElementTable | None = None, menu: Sequence[dict] =
          app: str | None = None) -> Reflex | None:
     """The one command the request names: an instant one when the frame `size` is given, else a control on this screen."""
     words = instant.without_fillers(_norm(text))
-    if tab := _open_tab(words, table):
+    if tab := _open_tab_or_file(words, table, size):
         return tab
     if size is not None:
-        if own := _own_settings(words, table, menu, app):
+        if own := _own_settings(words, table, menu, app) or _already(words, table):
             return own
-        if intent := instant.match(text, last_scroll=last_scroll, now=now, app=app, menu=menu, listed=quick.names(table)):
+        if intent := _on_site(words, text, app, table) or instant.match(text, last_scroll=last_scroll, now=now, app=app, menu=menu, listed=quick.names(table)):
             try:
                 return Reflex(tuple(instant.plan(intent, *size, pointer)), "instant", not _more_may_follow(words, text, last_scroll, now))
             except instant.InstantError as exc:
@@ -154,6 +139,12 @@ def find(text: str, *, table: ElementTable | None = None, menu: Sequence[dict] =
     return _press(table, menu, words)
 
 
+def _on_site(words: str, text: str, app: str | None, table: ElementTable | None) -> instant.Intent | None:
+    """His words on a page of a site with its own keys and search: its video keys, or its own results."""
+    said = quick.on_site(words, instant.without_fillers(text.strip().rstrip(" .!,?")), app, table)
+    return None if said is None else instant.Intent("open", text=said) if isinstance(said, str) else instant.Intent("press", keys=said)
+
+
 def _more_may_follow(words: str, text: str, last_scroll: tuple | None, now: float | None) -> bool:
     """"Scroll down a little" may be "...a little more": it waits for the final text (a step run early is one too many)."""
     return bool(_A_LITTLE.search(words) and instant.match(f"{text} more", last_scroll=last_scroll, now=now))
@@ -161,6 +152,13 @@ def _more_may_follow(words: str, text: str, last_scroll: tuple | None, now: floa
 
 _NEW_OR_APP = re.compile(r"(?:open|launch|start|abre|abrir)\b|.*\b(?:new|nueva)\b", re.IGNORECASE)  # "open slack" is the app, "open a new tab" a new one
 _NAMED_TAB = re.compile(r"^(?!.*\b(?:new|nueva)\b).*\b(?:tab|pesta[ñn]a)\b", re.IGNORECASE)
+
+
+def _open_tab_or_file(words: str, table: ElementTable | None, size: tuple[int, int] | None) -> Reflex | None:
+    if tab := _open_tab(words, table):
+        return tab
+    lines = size is not None and files_said.lines(words)
+    return Reflex(lines, "instant", False) if lines else None
 
 
 def _open_tab(words: str, table: ElementTable | None) -> Reflex | None:
@@ -181,6 +179,11 @@ def _tab_called(words: tuple[str, ...], title: str) -> bool:
     return _phrase(site).words == words or _match_score(words, _phrase(title).words) >= MIN_SCORE
 
 
+def _already(words: str, table: ElementTable | None) -> Reflex | None:
+    said = quick.already(words, quick.names(table))
+    return Reflex((), "instant", False, said) if said else None
+
+
 def _own_settings(words: str, table: ElementTable | None, menu: Sequence[dict], app: str | None) -> Reflex | None:
     """"open settings" opens the Settings of the app in front when it has them; "open system settings" is the Mac's. Finder is the desktop: the Mac's."""
     if not _SETTINGS_ASK.fullmatch(words) or _norm(app or "") == "finder":
@@ -196,7 +199,17 @@ def clauses(text: str) -> list[str]:
     if _CONDITION.search(text):
         return [text.strip()] if text.strip() else []
     parts = (part.strip() for part in _CLAUSE_BREAK.split(text))
-    return [part for part in parts if part]
+    said = [part for part in parts if part]
+    return [_in_new_tab(part) if i and _ASKS_TAB.fullmatch(_norm(said[i - 1])) else part for i, part in enumerate(said)]
+
+
+_ASKS_TAB = re.compile(r"(?:open |abre )?(?:a |una )?(?:new tab|nueva pesta[ñn]a|pesta[ñn]a nueva)")
+
+
+def _in_new_tab(part: str) -> str:
+    """"New tab, then go to youtube": a site he names next opens there, never in a tab that shows it already."""
+    opens = re.sub(r"^(?:go to|ve a|ir a)\s+", "open ", part, flags=re.IGNORECASE)
+    return opens if instant.match(opens) else part
 
 
 def _norm(text: str) -> str:
@@ -208,7 +221,7 @@ def _norm(text: str) -> str:
 
 def _phrase(text: str) -> _Phrase:
     """The words that tell things apart (all of them when there are no others), the kinds of thing and the skipped words."""
-    said = _norm(text).split()
+    said = _norm(_HINT.sub("", text) or text).split()
     soft = frozenset(w for w in said if w in KINDS or w in FILLERS)
     return _Phrase(tuple(w for w in said if w not in STOP_WORDS) or tuple(said), frozenset(KINDS[w] for w in soft if w in KINDS), soft)
 
@@ -283,12 +296,25 @@ def _press(table: ElementTable | None, menu: Sequence[dict], words: str) -> Refl
     elements = _element_options(table)
     shown = {option.key for option in elements}
     options = elements + [o for o in map(_menu_option, menu) if o.key not in shown]
+    options = [o for o in options if o.role != "AXLink" and _skip_ad(o)] if words in _BARE else options  # "Skip navigation" is not the player's Skip
     spoken = list(dict.fromkeys((target, _phrase(words))))
-    owners = _owners(options) if _VERB_OBJECT.match(words) else {}  # a short name needs a verb: a bare word is not a request
-    best = _pick(options, spoken, frozenset().union(*(_ALIASES.get(" ".join(p.words), ()) for p in spoken)), roles, owners)
+    owners = _owners(options) if _VERB_OBJECT.match(words) or words in _BARE else {}  # a short name needs a verb: a bare word is not a request
+    aliases = frozenset().union(*(_ALIASES.get(" ".join(p.words), ()) for p in spoken))
+    best = _pick(options, spoken, aliases, roles, owners) or _history(target, options)  # a page's own Undo (Gmail's undo send) wins
     if best is None or best.lines is None or not best.enabled:
         return None
     return Reflex(best.lines, best.kind, best.early)
+
+
+def _skip_ad(option: _Option) -> bool:
+    return option.named.words[:1] == ("skip",) and set(option.named.words[1:]) <= {"ad", "ads"}
+
+
+def _history(spoken: _Phrase, options: list[_Option]) -> _Option | None:
+    """"undo" is the app's own Undo item whatever it adds ("Undo Typing"): the one menu item that starts with that word."""
+    kind = _HISTORY.get(spoken.words[0]) if len(spoken.words) == 1 else None
+    hits = [o for o in options if o.kind == "menu" and o.named.words and _HISTORY.get(o.named.words[0]) == kind]
+    return hits[0] if kind and len(hits) == 1 else None
 
 
 def _verb_object(words: str) -> str:

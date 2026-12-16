@@ -132,6 +132,8 @@ struct InkLayer: View {
                     Self.arrow(&c, from: r.origin, to: CGPoint(x: e.x - origin.x, y: e.y - origin.y), color: ink.color)
                 case "label":
                     Self.label(&c, ink.text ?? "", near: r, size: size, color: ink.color)
+                case "lock":  // still, it only fades: the same with Reduce Motion
+                    Self.brackets(&c, around: r.insetBy(dx: -3, dy: -3), color: ink.color)
                 case "text":
                     c.draw(c.resolve(Text(ink.text ?? "").font(Theme.Typography.headline).foregroundColor(ink.color)),
                            at: CGPoint(x: r.midX, y: r.midY))
@@ -151,6 +153,20 @@ struct InkLayer: View {
 
     /// Fixed dark, not the theme's ink: on the canopy orange it reads 6.0 to 6.6 to 1 in light and dark, white read 2.7 to 3.0.
     static let labelInk = Color(nsColor: NSColor(hex: 0x15171C))
+
+    /// Four corner brackets around `r`.
+    static func brackets(_ c: inout GraphicsContext, around r: CGRect, color: Color) {
+        let n = min(10, r.width / 3, r.height / 3)
+        var p = Path()
+        for (x, dx) in [(r.minX, n), (r.maxX, -n)] {
+            for (y, dy) in [(r.minY, n), (r.maxY, -n)] {
+                p.move(to: CGPoint(x: x + dx, y: y))
+                p.addLine(to: CGPoint(x: x, y: y))
+                p.addLine(to: CGPoint(x: x, y: y + dy))
+            }
+        }
+        c.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+    }
 
     static func arrow(_ c: inout GraphicsContext, from a: CGPoint, to b: CGPoint, color: Color) {
         let angle = atan2(b.y - a.y, b.x - a.x), head: CGFloat = 14
