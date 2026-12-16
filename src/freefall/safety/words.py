@@ -5,6 +5,8 @@ import re
 import unicodedata
 from itertools import pairwise
 
+from ..textfold import seen
+
 RISKY = frozenset({
     "send", "post", "publish", "pay", "buy", "purchase", "order", "checkout", "transfer", "withdraw", "deposit",
     "confirm", "approve", "accept", "agree", "sign", "submit", "delete", "remove", "erase", "trash", "discard",
@@ -123,7 +125,7 @@ def _glued(token: str) -> set[str]:
 
 
 def norm(text: str) -> str:
-    text = BRANDS.sub(lambda m: m[0].lower(), text)  # MacBook is one word, not "book"
+    text = BRANDS.sub(lambda m: m[0].lower(), seen(text))  # MacBook is one word, not "book"
     text = unicodedata.normalize("NFKD", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text))  # sendButton -> send Button
     return "".join(c for c in text if unicodedata.category(c) not in ("Mn", "Cf")).casefold()
 

@@ -36,6 +36,7 @@ from ..decide import base as q
 from ..decide.base import Answer, Decider
 from ..elements import ElementTable
 from ..types import Frame
+from .close import close_verdict
 from .offline import (
     Verdict,
     address_verdict,
@@ -161,7 +162,7 @@ class SafetyGate:
                 # Only a plain move to the Trash counts down; emptying it or deleting at once waits for his Yes.
                 return Verdict("confirm", f"deletes: {'+'.join(cmd.args['keys'])}", auto=keys == {"cmd", "delete"} and not self.held)
         return (address_verdict(cmd) or send_combo_verdict(cmd) or ends_verdict(cmd, table)
-                or menu_run_verdict(cmd, menu))
+                or close_verdict(cmd, app=app, table=table, after=after, menu=menu) or menu_run_verdict(cmd, menu))
 
     def needs_risk_check(self, cmd: Command, menu: Sequence[dict] = ()) -> bool:
         if self.mode != "off" and cmd.verb == "hold" and cmd.args.get("key") == "mouse":

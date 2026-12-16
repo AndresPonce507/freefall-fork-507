@@ -571,6 +571,8 @@ def test_ordering_and_logging_out_always_wait():
         for role in ("AXButton", "AXLink"):
             assert waits("press #1", el(1, role, name)), (role, name)
         assert waits(f'click 5 5 "{name}"', nolist=True), name
+    for name in ("C\x07errar la sesi\u00f3n", "Cerrar la ses\x07i\u00f3n", "Pla\x00ce order", "Place\norder", "Cerrar la ses\u200bi\u00f3n", "Log\u2060 out"):  # a page can name a button so; a command line cannot
+        assert waits("press #1", el(1, "AXButton", name)), name
 
 
 def test_return_on_an_order_or_approval_page_waits():

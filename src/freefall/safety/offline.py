@@ -379,14 +379,17 @@ def _fires(combo: set[str], keys: set[str]) -> bool:
     return bool(combo) and combo & MODS == keys & MODS and combo - {"fn"} <= keys
 
 
+def fired_names(keys: set[str], menu: Sequence[dict]) -> list[str]:
+    """The names of the enabled menu items whose shortcut `keys` press."""
+    return [str((i.get("path") or [""])[-1]) for i in menu if i.get("enabled") is not False and isinstance(i.get("keys"), str)
+            and _fires(plain_keys(parse_combo(i["keys"]) or ()), keys)]
+
+
 def menu_verdict(cmd: Command, menu: Sequence[dict]) -> Verdict | None:
     """A combo does what the enabled menu item with the same keys does, so it is judged by that item's name."""
     if cmd.verb != "press":
         return None
-    keys = plain_keys(cmd.args["keys"])
-    same = [i for i in menu if i.get("enabled") is not False and isinstance(i.get("keys"), str)
-            and _fires(plain_keys(parse_combo(i["keys"]) or ()), keys)]
-    return next((v for i in same if (v := judge_name(str((i.get("path") or [""])[-1])))), None)
+    return next((v for n in fired_names(plain_keys(cmd.args["keys"]), menu) if (v := judge_name(n))), None)
 
 
 def _menu_key(title: str) -> str:

@@ -18,11 +18,11 @@ import asyncio
 import math
 import re
 import time
-import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
 from .commands import element_name, element_role, quote
+from .textfold import seen
 
 MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this many
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
@@ -47,7 +47,7 @@ def _clean_text(v: Any) -> str | None:
     """One line of printable text, capped; None when empty or not a string."""
     if not isinstance(v, str):
         return None
-    s = " ".join("".join(ch if ch.isprintable() else "" if unicodedata.category(ch) == "Cf" else " " for ch in v).split())
+    s = " ".join(seen(v).split())
     return s[:MAX_TEXT] or None
 
 
