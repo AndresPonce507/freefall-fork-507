@@ -42,7 +42,7 @@ def test_key_map_covers_shared_key_names():
     from freefall.act import windows as W
     from freefall.act.keys import KEY_CODES
 
-    assert set(KEY_CODES) - set(W.VK_NAMES) == {"fn"}
+    assert set(KEY_CODES) - set(W.VK_NAMES) == {"fn", "muteon", "muteoff"}
     assert W.VK_NAMES["a"] == 0x41 and W.VK_NAMES["7"] == 0x37
     assert W.VK_NAMES["cmd"] == 0x5B  # Windows key
     assert W.VK_NAMES["option"] == 0xA4  # Alt

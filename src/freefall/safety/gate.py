@@ -90,12 +90,14 @@ CONFIRM_COMBOS = [
     {"cmd", "option", "delete"},
 ]
 SAFE_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end"}
+# The Mac's own keys: sound, music, the desktop. None sends, deletes or buys anything.
+SAFE_KEYS |= {"volumeup", "volumedown", "mute", "muteon", "muteoff", "playpause", "nexttrack", "previoustrack", "f11"}
 # Navigation / clipboard / view combos that cannot send, delete or buy anything.
 SAFE_COMBOS = [
     {"cmd", "l"}, {"cmd", "t"}, {"cmd", "f"}, {"cmd", "c"}, {"cmd", "a"}, {"cmd", "z"},
     {"cmd", "space"}, {"cmd", "tab"}, {"cmd", "shift", "t"}, {"cmd", "r"}, {"cmd", "["}, {"cmd", "]"},
     {"cmd", "="}, {"cmd", "+"}, {"cmd", "-"}, {"shift", "tab"}, {"cmd", "shift", "tab"}, {"control", "tab"},
-    {"control", "shift", "tab"},
+    {"control", "shift", "tab"}, {"control", "up"}, {"cmd", "shift", "3"}, {"cmd", "shift", "4"}, {"cmd", "shift", "5"},
 ]
 WINDOWS_SAFE_COMBOS = [
     {"control", key} for key in ("l", "t", "f", "c", "a", "z", "r", "tab", "=", "+", "-")

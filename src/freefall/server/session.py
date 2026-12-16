@@ -14,7 +14,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from .. import instant, issues, overheard
+from .. import instant, issues, overheard, quick
 from ..brain import BrainConfig
 from ..commands import PIXELS
 from ..capture.ring import FrameRing
@@ -385,7 +385,7 @@ class Session:
         if key is None and provider is None and first is None and not ran and not asked:
             if (took := await self.resume.hear(text)) is not None:  # "continue", "try again"
                 return took
-            intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now(), app=self.front, menu=self.menu if self.menu_app == self.front else ())
+            intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now(), app=self.front, menu=self.menu if self.menu_app == self.front else (), listed=quick.names(self.elements.latest))
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and

@@ -121,6 +121,7 @@ VK_NAMES.update(
         "f1": 0x70, "f2": 0x71, "f3": 0x72, "f4": 0x73, "f5": 0x74, "f6": 0x75,
         "f7": 0x76, "f8": 0x77, "f9": 0x78, "f10": 0x79, "f11": 0x7A, "f12": 0x7B,
         "volumeup": 0xAF, "volumedown": 0xAE, "mute": 0xAD,
+        "playpause": 0xB3, "nexttrack": 0xB0, "previoustrack": 0xB1,  # muteon / muteoff are the Mac's: no key here
         # Meta/Super is called cmd in the shared grammar; option is Alt.
         "cmd": 0x5B, "shift": 0xA0, "option": 0xA4, "control": 0xA2,
         "rightcmd": 0x5C, "rightshift": 0xA1, "rightoption": 0xA5, "rightcontrol": 0xA3,

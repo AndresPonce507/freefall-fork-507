@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+import os
 import Speech
 
 /// Words while he talks, from the Mac's own recogniser: no key, no cloud.
@@ -92,6 +93,12 @@ final class AppleEar: Ear, @unchecked Sendable {
     private var stopped = false
     /// `finish()` is ending the live session on purpose.
     private var finishing = false
+    /// His sound against the recogniser's lag, and when the newest words arrived (the same clock). Both under `lock`:
+    /// `feed` (the caller's thread), `heard` (the recogniser's) and `quietEnded` (queue `out`) all take it first.
+    private var sound = SoundHold()
+    private var changed = 0.0
+    private var note = HoldNote()
+    private static let log = Logger(subsystem: "ai.freefall.app", category: "ear")
 
     init(locale: Locale) { self.locale = locale }
 
@@ -106,6 +113,7 @@ final class AppleEar: Ear, @unchecked Sendable {
             var data = odd + pcm
             odd = data.suffix(data.count % 2)
             data = data.dropLast(data.count % 2)
+            data.withUnsafeBytes { sound.hear($0, at: ProcessInfo.processInfo.systemUptime) }
             if let session { return give(session, data) }
             pending = (pending + data).suffix(Self.keepBytes)
             if idle { idle = false; reopen() }
@@ -114,11 +122,12 @@ final class AppleEar: Ear, @unchecked Sendable {
 
     func finish() async {
         await rotation?.value
-        let open = lock.withLock { () -> RecognitionSession? in release(); finishing = true; return session }
+        let open = lock.withLock { () -> RecognitionSession? in timer?.cancel(); release(); finishing = true; return session }
         await open?.finish()
         lock.withLock {
             if let text = close(open), Self.sure(Array(scores.dropLast())) { post(text, true) }  // the last word may be cut by the press
             scores = []
+            note = HoldNote()
             finishing = false
         }
         open?.cancel()
@@ -129,7 +138,7 @@ final class AppleEar: Ear, @unchecked Sendable {
         let old = lock.withLock { () -> [RecognitionSession] in
             stopped = true
             timer?.cancel()
-            defer { session = nil; held = nil; pending = Data(); odd = Data(); utterance = UtteranceText() }
+            defer { session = nil; held = nil; pending = Data(); odd = Data(); utterance = UtteranceText(); sound = SoundHold(); note = HoldNote() }
             return [session, held?.session].compactMap { $0 }
         }
         old.forEach { $0.cancel() }
@@ -209,19 +218,35 @@ final class AppleEar: Ear, @unchecked Sendable {
             lastEnd = max(lastEnd, words.map(\.end).max() ?? 0)
             if final && text.isEmpty { return }
             if final { scores += words.compactMap(\.confidence) }
-            utterance.hear(text, final: final, at: ProcessInfo.processInfo.systemUptime)
+            let now = ProcessInfo.processInfo.systemUptime
+            utterance.hear(text, final: final, at: now)
             guard utterance.text != before else { return }
-            timer?.cancel()
-            let item = DispatchWorkItem { [weak self] in self?.quietEnded() }
-            timer = item
-            out.asyncAfter(deadline: .now() + utterance.quiet + 0.005, execute: item)
+            changed = now
+            if let since = note.since { note = HoldNote(seconds: note.seconds + now - since, came: true) }  // the words came while it was held
+            arm(after: utterance.quiet)
             post(utterance.text, false)
         }
     }
 
+    /// Under the lock: look again in `seconds`.
+    private func arm(after seconds: TimeInterval) {
+        timer?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.quietEnded() }
+        timer = item
+        out.asyncAfter(deadline: .now() + seconds + 0.005, execute: item)
+    }
+
     private func quietEnded() {
         let done = lock.withLock { () -> (RecognitionSession, Double)? in
-            guard !stopped, let s = session, let text = utterance.endIfQuiet(at: ProcessInfo.processInfo.systemUptime) else { return nil }
+            let now = ProcessInfo.processInfo.systemUptime
+            guard !stopped, let s = session else { return nil }
+            if let again = sound.endAt(utterance, changed: changed), again > now {  // his sound came back after the last words: wait for it to stop
+                note.since = note.since ?? now
+                arm(after: again - now)
+                return nil
+            }
+            guard let text = utterance.endIfQuiet(at: now) else { return nil }
+            logHold(now)
             release()
             let before = fed - recent.count  // bytes that fell out of `recent`
             pending = recent.suffix(recent.count - min(max(Int(lastEnd * 24_000) * 2 - before, 0), recent.count))
@@ -235,6 +260,16 @@ final class AppleEar: Ear, @unchecked Sendable {
             return (s, lastEnd)
         }
         if let (s, end) = done { s.finalize(through: end) }
+    }
+
+    /// Under the lock, once per utterance that ended in quiet: numbers only, for tuning the floor on his own microphone (`log show`, category ear).
+    private func logHold(_ now: TimeInterval) {
+        if let since = note.since { note.seconds += now - since }
+        let (floor, held, came) = (sound.noise ?? -99, note.seconds, note.came)
+        Self.log.notice(
+            "floor \(floor, format: .fixed(precision: 1), privacy: .public) dB held \(held > 0, privacy: .public) \(held, format: .fixed(precision: 2), privacy: .public) s words \(came, privacy: .public)"
+        )
+        note = HoldNote()
     }
 
     /// The live session failed, or ended by itself: the words of that utterance are dropped, and the ear is spent.
@@ -330,5 +365,65 @@ final class RecognitionSession: @unchecked Sendable {
         input.finish()
         reader?.cancel()
         Task { [analyzer] in await analyzer.cancelAndFinishNow() }
+    }
+}
+
+/// What the end rule did with one utterance: when a hold began, the seconds held in all, and whether words came after one.
+struct HoldNote {
+    var since: TimeInterval?
+    var seconds = 0.0
+    var came = false
+}
+
+/// His sound against the recogniser's lag: its text runs about 0.6 s behind his voice, so a pause is only a pause when no
+/// voice came back after the last words. Pure; its one owner calls it under one lock, and nothing is allocated per sample.
+/// Voice-like: 12 dB over a floor for two 40 ms chunks in a row. The floor drops at once and climbs 1.5 dB a second.
+struct SoundHold {
+    static let over = 12.0, rise = 1.5, quietest = -52.0, lowest = -60.0
+    static let chunk = 0.04, release = 0.2, extra = 1.0, gap = 0.5
+    /// The floor in dB; nil until the first chunk.
+    private(set) var noise: Double?
+    private var lastVoice = -Double.infinity
+    private var lastEnd = -Double.infinity
+    private var sum = 0.0, frames = 0, streak = 0
+
+    /// 16-bit (or `float`) little-endian samples, any rate, any channels, `now` = when the last one arrived.
+    mutating func hear(_ raw: UnsafeRawBufferPointer, float: Bool = false, rate: Double = 24_000, channels: Int = 1, at now: TimeInterval) {
+        guard rate > 0, channels > 0 else { return }
+        let size = max(1, Int(rate * Self.chunk)), total = raw.count / (float ? 4 : 2) / channels
+        for frame in 0..<total {
+            var power = 0.0
+            for c in 0..<channels {
+                let v = Self.sample(raw, frame * channels + c, float)
+                power += v * v
+            }
+            sum += power / Double(channels)
+            frames += 1
+            guard frames == size else { continue }
+            chunkDone(sum / Double(size), seconds: Double(size) / rate, at: now - Double(total - frame - 1) / rate)
+            sum = 0
+            frames = 0
+        }
+    }
+
+    private static func sample(_ raw: UnsafeRawBufferPointer, _ i: Int, _ float: Bool) -> Double {
+        float ? Double(raw.loadUnaligned(fromByteOffset: i * 4, as: Float.self)) : Double(raw.loadUnaligned(fromByteOffset: i * 2, as: Int16.self)) / 32768
+    }
+
+    private mutating func chunkDone(_ power: Double, seconds: Double, at end: TimeInterval) {
+        guard power.isFinite else { return }
+        let db = max(10 * log10(power + 1e-12), -120)
+        if end - lastEnd > Self.gap { streak = 0 }  // sound was left out (Freefall speaking): two chunks in a row means in a row
+        lastEnd = end
+        streak = db > Self.quietest && db > (noise ?? db) + Self.over ? streak + 1 : 0
+        if streak >= 2 { lastVoice = end }
+        noise = max(Self.lowest, min(db, (noise ?? db) + Self.rise * seconds))
+    }
+
+    /// Nil: end now, as today. Otherwise voice-like sound came after the last words (`changed`): look again then. That is
+    /// 0.2 s after the sound stops, and never past the wait plus 1.0 s. A whole stop phrase never waits.
+    func endAt(_ u: UtteranceText, changed: TimeInterval) -> TimeInterval? {
+        guard lastVoice > changed, !UtteranceText.isStop(u.text) else { return nil }
+        return min(lastVoice + Self.release, changed + u.quiet + Self.extra)
     }
 }

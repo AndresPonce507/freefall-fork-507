@@ -166,6 +166,7 @@ class _Said:
     now: float | None
     app: str | None
     menu: Sequence[dict]
+    listed: frozenset = frozenset()  # words of the controls listed on screen: a page's own Play button wins over the media key
 
 
 def _typed(rest: str) -> Intent | None:
@@ -185,7 +186,7 @@ def _typed(rest: str) -> Intent | None:
 
 
 def _quick(a: _Said) -> Intent | None:
-    keys = quick.row(a.low, a.app, a.menu)
+    keys = quick.row(a.low, a.app, a.menu, a.listed)
     return Intent("press", keys=keys) if keys else None
 
 
@@ -292,43 +293,44 @@ _ONE = (_quick, _search, _visit_said, _open, _scroll_es, _scroll, _tab, _zoom, _
 _AND = re.compile(r"\s+(?:and|y)\s+", re.I)
 
 
-def _one(s: str, last_scroll, now, app, menu) -> Intent | None:
+def _one(s: str, last_scroll, now, app, menu, listed=frozenset()) -> Intent | None:
     s = quick.english(s)
     verb, _, rest = s.partition(" ")
     verb, rest = verb.lower(), rest.strip()
     if verb == "type" and rest:
         return _typed(rest)
     s = s.strip("\u00bf\u00a1 ").rstrip(" ?,.!")
-    a = _Said(s, fold(s).lower(), verb, rest.rstrip(" ?,.!"), last_scroll, now, app, menu)
+    a = _Said(s, fold(s).lower(), verb, rest.rstrip(" ?,.!"), last_scroll, now, app, menu, listed)
     return next((i for f in _ONE if (i := f(a))), None)
 
 
-def _both(s: str, last_scroll, now, app, menu) -> Intent | None:
+def _both(s: str, last_scroll, now, app, menu, listed=frozenset()) -> Intent | None:
     """Two quick commands joined by "and" or "y", run in order; a typed text keeps its "and"."""
     split = _AND.search(s)
     if not split or quick.english(s).lower().startswith("type "):
         return None
-    first = _one(s[: split.start()], last_scroll, now, app, menu)
+    first = _one(s[: split.start()], last_scroll, now, app, menu, listed)
     if first is None or first.kind in ("type", "repeat"):
         return None
     after = first.text if first.kind == "open" and "://" not in first.text else app  # the second is judged where the first lands
-    second = _one(s[split.end() :], last_scroll, now, after, menu if after == app else ())
+    second = _one(s[split.end() :], last_scroll, now, after, menu if after == app else (), listed if after == app else frozenset())
     return Intent("seq", parts=(first, second)) if second is not None and second.kind not in ("type", "repeat") else None
 
 
 def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: float | None = None,
-          app: str | None = None, menu: Sequence[dict] = ()) -> Intent | None:
+          app: str | None = None, menu: Sequence[dict] = (), listed: frozenset = frozenset()) -> Intent | None:
     """The instant command `text` asks for, or None (send it to the model).
 
     `last_scroll` is (time, dx, dy) of the last scroll that ran in this
     session; "again" and "a little more" match only within 15 s of it.
     `app` is the front app and `menu` its shortcuts: some commands (close tab,
-    reload) run only where their keys mean that, so they need `app`.
+    reload) run only where their keys mean that, so they need `app`. `listed` is quick.names(the screen's list): play and pause give
+    way to a listed Play or Pause button.
     """
     if not isinstance(text, str) or "\n" in text.strip() or len(text) > MAX_TYPE_CHARS + 16:
         return None
     s = _clean(text)
-    return (_one(s, last_scroll, now, app, menu) or _both(s, last_scroll, now, app, menu)) if s else None
+    return (_one(s, last_scroll, now, app, menu, listed) or _both(s, last_scroll, now, app, menu, listed)) if s else None
 
 
 def keeps(text: str) -> bool:

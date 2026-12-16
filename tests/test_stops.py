@@ -14,7 +14,7 @@ SWIFT = Path(__file__).parent.parent / "app/Sources"
 STOPS = ["don't do that", "no lo hagas", "no sigas", "cancela eso", "para eso", "ya para", "alto", "detente", "basta", "ya basta", "déjalo", "no lo mandes", "stop doing that", "wait a second", "don't send it",
          "no lo envíes", "cancela", "espera", "párate", "forget it", "never mind", "not that", "enough", "that's enough", "stop it please", "hold it"]
 HALF = ["alto", "basta", "ya basta", "detente", "cancela eso", "para eso"]  # half heard they stop; "hold it", "forget it", "not that", "enough" wait for the whole sentence
-REQUESTS = ["stop the music", "para la música", "don't send it yet, change the subject first", "cancel my subscription", "wait for the download to finish"]
+REQUESTS = ["don't send it yet, change the subject first", "cancel my subscription", "wait for the download to finish"]
 NOISE = ["um", "uh", "hmm", "okay", "yeah", "thank you", "gracias", "hello", "testing", "eh", "este", "gracias Freefall", "perfect", "nice", "thank you very much"]
 
 
@@ -55,6 +55,9 @@ def test_a_stop_word_inside_a_request_does_not_stop():
         for said in REQUESTS:
             r = await heard(said)
             assert listen.stop_words(said) not in listen.STOP and len(r.sent) == 1 and r.status != "Paused", said  # it goes on to Claude as a request
+        for said in ("stop the music", "para la música"):  # the Mac pauses the music itself (quick.py): not a stop, and Claude is not asked
+            r = await heard(said)
+            assert listen.stop_words(said) not in listen.STOP and not r.sent and r.status != "Paused", said
     asyncio.run(run())
 
 

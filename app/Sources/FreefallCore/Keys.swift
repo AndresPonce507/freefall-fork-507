@@ -20,6 +20,8 @@ public enum Keys {
         "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100,
         "f9": 101, "f10": 109, "f11": 103, "f12": 111,
         "volumeup": 72, "volumedown": 73, "mute": 74,
+        // the media keys have no keyboard code (they go out as system events); muteon / muteoff are not keys: mute is pressed only when it changes it
+        "playpause": 0x110, "nexttrack": 0x111, "previoustrack": 0x112, "muteon": 0x113, "muteoff": 0x114,
         // modifiers
         "cmd": 55, "shift": 56, "option": 58, "control": 59, "fn": 63,
         "rightcmd": 54, "rightshift": 60, "rightoption": 61, "rightcontrol": 62,

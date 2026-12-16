@@ -436,7 +436,7 @@ def test_everyday_commands_run_on_the_mac_at_once(monkeypatch):
         ("reload", web, ["press cmd+r"]), ("refresca la página", "Safari", ["press cmd+r"]), ("find on this page", web, ["press cmd+f"]),
         ("go to the top of the page", web, ["press cmd+up"]), ("baja hasta el final", web, ["press cmd+down"]),
         ("full screen", "Notes", ["press control+cmd+f"]), ("hit enter", "Notes", ["press return"]), ("presiona escape", "Notes", ["press escape"]),
-        ("take a screenshot", "Notes", None), ("muestra el escritorio", "Notes", None),
+        ("take a screenshot", "Notes", ["press cmd+shift+3"]), ("muestra el escritorio", "Notes", ["press f11"]),
         ("abre Safari", None, ['open "Safari"']), ("abre la aplicación Claude", None, ['open "Claude"']), ("abre el Finder", None, ['open "Finder"']),
         ("open the Claude desktop app", None, ['open "Claude"']), ("open the Claude app", None, ['open "Claude"']), ("Open Safari?", None, ['open "Safari"']),
         ("open Finder,", None, ['open "Finder"']), ("abre el correo", None, ['open "correo"']), ("oye Freefall abre Chrome por favor", None, ['open "Chrome"']), ("ve a bbc.com", None, ['open "https://bbc.com"']), ("abre las descargas", None, ['open "Downloads"']),
@@ -507,3 +507,30 @@ def test_words_that_only_mention_a_command_do_not_run_it():
         assert said(text, "Google Chrome") is None, text
     assert instant.match("type new tab", app="Safari") is None  # typed by Claude, never pressed
     assert instant.match("type hello and goodbye") is None  # as before: a typed sentence with "and" is Claude's
+
+
+def test_volume_mute_and_play_words_run_on_the_mac_at_once():
+    for lines, words in (
+        (["press volumeup"], ("volume up", "louder", "turn it up", "sube el volumen", "más alto")),
+        (["press volumedown"], ("volume down", "quieter", "baja el volumen", "más bajo")),
+        (["press muteon"], ("mute", "silencia")),
+        (["press muteoff"], ("unmute", "quita el silencio")),
+        (["press playpause"], ("play", "pause", "resume", "pausa", "reproduce", "dale play", "stop the music", "para la música")),
+        (["press nexttrack"], ("next song", "skip", "siguiente canción")),
+        (["press previoustrack"], ("previous song",)),
+        (["press cmd+shift+3"], ("take a screenshot", "toma una captura")),
+        (["press f11"], ("show desktop", "muestra el escritorio")),
+    ):
+        for text in words:
+            assert said(text, "Notes") == lines, text
+        cmd = parse_line(lines[0], width=640, height=400)  # a real line, and one the gate does not stop to ask a model about
+        assert isinstance(cmd, Command) and not SafetyGate().needs_risk_check(cmd), lines
+    for text in ("play Despacito", "stop", "volume up 3 times", "set the volume to 30", "turn it up to eleven", "how do I mute this",
+                 "pause the printer", "skip it", "next one", "skip ahead"):
+        assert said(text, "Notes") is None, text  # a name, a number or a mention: Claude's
+    from freefall import quick
+    from freefall.elements import ElementTable
+    page = ElementTable("t", 1, 640, 400, {1: {"role": "AXButton", "title": "Play (k)"}, 2: {"role": "AXStaticText", "title": "Pause"}})
+    assert quick.names(page) == {"play", "k"} and not quick.names(None)
+    assert instant.match("play", listed=quick.names(page)) is None  # the page's own Play button is listed: it wins
+    assert said("pause", "Safari") == ["press playpause"] and instant.match("next song", listed=frozenset({"play"})) is not None

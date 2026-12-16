@@ -21,6 +21,7 @@ public struct UtteranceText: Equatable, Sendable {
     static let plain: Set<String> = [
         "scroll down", "scroll up", "next tab", "previous tab", "new tab", "close tab", "close this tab", "go back", "go forward", "play", "pause",
         "reload", "refresh", "reload the page", "refresh the page", "full screen", "hit enter", "take a screenshot", "show desktop",
+        "volume up", "volume down", "louder", "quieter", "mute", "unmute", "next song", "skip", "sube el volumen", "baja el volumen", "silencia",
         "baja", "sube", "baja un poco", "sube un poco", "siguiente pestana", "pestana siguiente", "pestana anterior", "nueva pestana",
         "cierra la pestana", "recarga la pagina", "vuelve", "regresa", "pantalla completa", "acercate", "alejate", "haz clic",
     ]

@@ -2,7 +2,8 @@
 
 A row is a whole phrase, never words inside a longer sentence. Its keys run only in an app where they mean that
 ("close tab" is cmd+w in a browser, but closes a Finder window); there the app's own menu item, when it has one, gives the keys.
-What has no key an app answers to (volume, mute, play, pause, a screenshot, the desktop) is not here: it goes to Claude.
+Volume, mute, play, pause, a screenshot and the desktop are the system's, not an app's: the Mac sends those keys to the system
+(Executor+System.swift). `muteon` / `muteoff` are not keys: the Mac reads whether it is muted and presses mute only when that changes it.
 """
 from __future__ import annotations
 
@@ -12,6 +13,8 @@ from dataclasses import dataclass
 from urllib.parse import quote
 
 from .act.keys import parse_combo
+from .commands import element_name
+from .elements import ACTIONABLE
 from .textfold import fold
 
 WEB = frozenset(["safari", "chrome", "firefox", "arc", "edge", "brave", "opera", "vivaldi", "chromium", "orion"])  # words of a browser's name
@@ -26,13 +29,33 @@ class Row:
     keys: tuple[str, ...]
     menu: tuple[str, ...]  # the app's own menu item for it, by name
     where: frozenset | None
+    gives_way: frozenset = frozenset()  # a listed control with one of these words is what he means: the page's own button wins
 
 
-def _row(phrase: str, keys: str, menu: tuple[str, ...], where) -> Row:
-    return Row(re.compile(phrase), tuple(keys.split("+")), menu, where)
+def _row(phrase: str, keys: str, menu: tuple[str, ...], where, gives_way: frozenset = frozenset()) -> Row:
+    return Row(re.compile(phrase), tuple(keys.split("+")), menu, where, gives_way)
 
 
 _THE = r"(?:(?:the|this|that|my|current|la|esta|esa|actual) )?"
+_SOUND = r"(?:the )?(?:volume|sound|music|el volumen|el sonido|la musica)"
+PLAYING = frozenset(["play", "pause", "resume", "pausa", "reproducir", "reproduce"])
+_MEDIA = r"(?:the |el |la )?(?:music|song|video|podcast|audio|musica|cancion)"
+MEDIA = (
+    _row(rf"volume up|turn (?:the )?volume up|turn up {_SOUND}|(?:make it |a bit )?louder|turn it up|(?:raise|increase) {_SOUND}"
+         r"|sube (?:el )?volumen|sube la musica|subele(?: el volumen)?|mas alto|mas fuerte|volumen arriba", "volumeup", (), ANY),
+    _row(rf"volume down|turn (?:the )?volume down|turn down {_SOUND}|(?:make it |a bit )?(?:quieter|softer)|turn it down|(?:lower|decrease|reduce) {_SOUND}"
+         r"|baja (?:el )?volumen|baja la musica|bajale(?: el volumen)?|mas bajo|mas suave|volumen abajo", "volumedown", (), ANY),
+    _row(rf"mute(?: it| {_SOUND})?|silencia(?:r)?(?: {_SOUND})?", "muteon", (), ANY),
+    _row(rf"unmute(?: it| {_SOUND})?|un-mute|quita(?:le)? el silencio|desilencia|activa el sonido", "muteoff", (), ANY),
+    _row(rf"(?:play|pause|resume|pausa|pausar|reanuda|reproduce|reproducir)(?: it| {_MEDIA})?|dale (?:play|pausa)|(?:stop|para|deten|detiene) {_MEDIA}",
+         "playpause", (), ANY, PLAYING),
+    _row(r"(?:next|skip)(?: (?:the |this )?(?:song|track))|skip|siguiente (?:cancion|tema)|(?:cancion|tema) siguiente|salta la cancion",
+         "nexttrack", (), ANY),
+    _row(r"(?:previous|last) (?:song|track)|(?:cancion|tema) anterior|anterior (?:cancion|tema)|(?:cancion|tema) previa", "previoustrack", (), ANY),
+    _row(r"(?:take (?:a )?|capture (?:the )?)(?:screenshot|screen shot|screen capture|screen)|screenshot|(?:toma|tomar|saca|haz)(?:r)? (?:una )?(?:captura(?: de pantalla)?|pantallazo)"
+         r"|captura de pantalla", "cmd+shift+3", (), ANY),
+    _row(r"show (?:me )?(?:the |my )?desktop|muestra(?:me)? (?:el )?escritorio|ve al escritorio", "f11", (), ANY),
+)
 ROWS = (
     _row(r"(?:(?:open|abre|abrir) )?(?:(?:a|an|one|una) )?(?:new tab|nueva pestana|pestana nueva)", "cmd+t", ("new tab",), TABS),
     _row(rf"(?:close|cierra|cerrar) {_THE}(?:tab|pestana)(?: actual)?", "cmd+w", ("close tab",), WEB),
@@ -52,6 +75,7 @@ ROWS = (
          r"|(?:ve|vete|baja)(?: hasta| a| al)? (?:el |la )?(?:final|fin|abajo|parte de abajo)(?: de la pagina)?)", "cmd+down", (), WEB),
     _row(r"(?:(?:go|make it|put it|enter|exit|leave|toggle|ponlo en|pon|sal de|salir de) )?(?:full ?screen|pantalla completa)(?: mode)?",
          "control+cmd+f", ("enter full screen", "exit full screen"), ANY),
+    *MEDIA,
 )
 
 
@@ -70,10 +94,15 @@ def _menu_keys(menu: Sequence[dict], names: tuple[str, ...]) -> tuple[str, ...] 
     return None
 
 
-def row(low: str, app: str | None, menu: Sequence[dict] = ()) -> tuple[str, ...] | None:
+def names(table) -> frozenset[str]:
+    """The words in the names of the controls listed on this screen (a page's own Play button)."""
+    return frozenset(w for el in (table.elements.values() if table else ()) if el.get("role") in ACTIONABLE for w in words_of(element_name(el)))
+
+
+def row(low: str, app: str | None, menu: Sequence[dict] = (), listed: frozenset = frozenset()) -> tuple[str, ...] | None:
     """The keys a whole quick phrase presses in `app`, or None: not a quick phrase, or one the keys do not mean there."""
     found = next((r for r in ROWS if r.phrase.fullmatch(low)), None)
-    if found is None:
+    if found is None or found.gives_way & listed:
         return None
     if found.where is not None and not words_of(app) & found.where:
         return None

@@ -276,7 +276,9 @@ def step_failure(b) -> str | None:
     if bad is None:
         return None
     if error := bad.extra.get("error"):
-        return CLIENT_WORDS.get(error.split(":")[0], error)
+        code, _, why = error.partition(": ")
+        own = code == "no_effect" and not bad.command.startswith("scroll")  # the volume or a screenshot: its own sentence, not the page's
+        return why.rstrip(".") if own and why else CLIENT_WORDS.get(code.split(":")[0], error)
     if b.cfg.guide:
         return CLIENT_WORDS["guide_mode"]
     return "you did not say yes" if any("not confirmed" in c for c in b.confirmed) else "blocked by the safety gate"

@@ -98,6 +98,19 @@ public final class CGEventPoster: EventPoster {
 
     private var downStrokes: [String: KeyStroke] = [:]
 
+    private func postKey(_ e: OSEvent, _ target: PostTarget) throws {
+        if let media = e.key.flatMap({ MediaKey(named: $0) }) {  // the Mac's sound and music keys are system events, whatever the target
+            return try media.post(down: e.kind == .keyDown)
+        }
+        // Character keys follow the user's layout (AZERTY code 0 is "q").
+        guard let key = e.key, let stroke = downStrokes[key] ?? KeyboardLayout.shared.resolveStroke(key),
+            let ev = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(stroke.code), keyDown: e.kind == .keyDown)
+        else { throw PostError.createFailed(e.kind.rawValue) }
+        tag(ev, flags: e.flags | stroke.flags)
+        deliver(ev, target)
+        downStrokes[key] = e.kind == .keyDown ? stroke : nil
+    }
+
     public func post(_ e: OSEvent, to target: PostTarget) throws {
         let point = (e.x != nil && e.y != nil) ? CGPoint(x: e.x!, y: e.y!) : currentPoint(target)
         switch e.kind {
@@ -128,13 +141,7 @@ public final class CGEventPoster: EventPoster {
             deliver(ev, target)
             lastPoint[target] = point
         case .keyDown, .keyUp:
-            // Character keys follow the user's layout (AZERTY code 0 is "q").
-            guard let key = e.key, let stroke = downStrokes[key] ?? KeyboardLayout.shared.resolveStroke(key),
-                let ev = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(stroke.code), keyDown: e.kind == .keyDown)
-            else { throw PostError.createFailed(e.kind.rawValue) }
-            tag(ev, flags: e.flags | stroke.flags)
-            deliver(ev, target)
-            downStrokes[key] = e.kind == .keyDown ? stroke : nil
+            try postKey(e, target)
         case .unicode:
             let units = Array((e.text ?? "").utf16)
             for down in [true, false] {

@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from . import instant
+from . import instant, quick
 from .act.keys import parse_combo
 from .commands import element_name, parse_line, quote
 from .elements import ACTIONABLE, TEXT_ROLES, ElementTable
@@ -128,7 +128,7 @@ def find(text: str, *, table: ElementTable | None = None, menu: Sequence[dict] =
     if size is not None:
         if own := _own_settings(words, table, menu, app):
             return own
-        if intent := instant.match(text, last_scroll=last_scroll, now=now, app=app, menu=menu):
+        if intent := instant.match(text, last_scroll=last_scroll, now=now, app=app, menu=menu, listed=quick.names(table)):
             try:
                 return Reflex(tuple(instant.plan(intent, *size, pointer)), "instant", True)
             except instant.InstantError as exc:

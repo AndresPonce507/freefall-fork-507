@@ -8,6 +8,7 @@ import json
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from instant_client import (
     MAIL_TABLE,
@@ -514,3 +515,12 @@ def test_an_unfinished_sentence_waits_for_the_rest(monkeypatch):
             assert "can you" in note.data["text"] and len(claude.seen) == 3
 
     asyncio.run(run())
+
+
+def test_a_key_that_changed_nothing_says_its_own_reason():
+    def failed(command, error):
+        return listen.step_failure(SimpleNamespace(timings=[SimpleNamespace(command=command, extra={"verdict": "allow", "error": error})]))
+
+    assert failed("press volumeup", "no_effect: This sound output has no volume Freefall can change.") == "This sound output has no volume Freefall can change"
+    assert failed("scroll 1 1 0 9", "no_effect: the page did not move") == "the page did not move"
+    assert failed("open \"X\"", "open_not_found") == "no app or folder by that name"
