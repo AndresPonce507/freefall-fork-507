@@ -32,7 +32,12 @@ OPEN = LEAD_IN | frozenset({"go", "ahead", "feel", "free", "i", "m", "d", "ll", 
 OPENINGS = frozenset({"go ahead", "feel free", "i would", "i d", "i want", "i need", "you can", "you may", "you could", "you should", "you must", "you will",
                       "let s", "ready to", "time to", "click to", "tap to", "listo para", "lista para", "we can", "we ll"})
 OPENERS = frozenset({"adelante", "puedes", "puede", "quiero", "quieres", "deseo", "lets", "please", "favor"})
-STEPS = CONFIRM | frozenset({"make", "finish", "do", "put", "haz", "hacer", "hago", "pide", "pedir", "realiza", "tramita", "tramitar", "finaliza"})
+STEPS = CONFIRM | frozenset({"make", "finish", "do", "put", "haz", "hacer", "hago", "pide", "pedir", "realiza", "tramita", "tramitar", "finaliza",
+                               "close", "empty", "claim", "cerrar", "cierra", "vaciar", "vacia", "reclamar", "reclama"})
+# Whatever comes before it: a shut down or restart of a device, or a yes to terms. "Apple to restart production" is news.
+ENDS_IT = re.compile(r"\b(?:shut ?down|restart|reboot|power off|apag(?:ar|a|ue)|reinici(?:ar|a|e))(?: (?:this|your|the|my|it|and|tu|su|la|el|esta|este|mi))* ?"
+                     r"(?:mac|macbook|computer|device|pc|laptop|system|machine|now|ahora|computadora|equipo|dispositivo|sistema|ordenador|$)"
+                     r"|\b(?:agree|acepto|aceptar|acepta)(?: \w+){0,4} (?:terms|conditions|policy|agreement|deal|order|terminos|condiciones|politica|acuerdo|pedido)\b")
 QUESTIONS = frozenset({"how", "why", "what", "when", "who", "como", "que", "cuando", "quien"})
 NOT_TITLE = ASKS_YOU | frozenset({"not", "about", "we", "let", "us", "now", "ahora", "please", "just", "if",
                                      "pay", "buy", "purchase", "post", "order", "transfer", "pagar", "comprar", "publicar", "pedir", "transferir"})  # "How to pay for it all in one step" may do it
@@ -80,7 +85,7 @@ def _bare_act(every: list[str]) -> bool:
 
 def told_to_act(names: list[str]) -> bool:
     """"Finalize my contract", "Adelante, reinicia ahora": three words or more that tell him to close a deal, install, rent or restart."""
-    return any(len(e := _every(n)) >= 3 and (_ordered(e) or _bare_act(e)) for n in names)
+    return any(len(e := _every(n)) >= 3 and (_ordered(e) or _bare_act(e) or ENDS_IT.search(" ".join(e))) for n in names)
 
 
 def _plain(name: str, things: frozenset[str] = frozenset()) -> bool:
@@ -112,7 +117,7 @@ def is_headline(name: str, things: frozenset[str] = AMBIG) -> bool:
     """A title where an order or a call is a thing: a how-to, or six words or more that open on no risky word, hold no price and say nothing to him."""
     every = _every(name)
     tokens = [t for t in every if len(t) > 1]
-    if not tokens or _ordered(every) or _bare_act(every) or session_out([name]):
+    if not tokens or told_to_act([name]) or session_out([name]):
         return False
     return _how_to(name, every, tokens) or _sentence(name, every, tokens, things)
 

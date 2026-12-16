@@ -70,9 +70,9 @@ _pool = ThreadPoolExecutor(1, thread_name_prefix="issue-screen")  # one writer, 
 
 
 def refuses(path: str | Path) -> bool:
-    """The list is not a plain file here (a folder, a link, a pipe): one lstat says so, before any write, picture or thread is tried."""
+    """The list is not a plain file we can use (a folder, a link, a pipe, a file we may not read or write): one lstat says so, before any work is tried."""
     try:
-        return not stat.S_ISREG(os.lstat(path).st_mode)
+        return not stat.S_ISREG(os.lstat(path).st_mode) or not os.access(path, os.R_OK | os.W_OK)
     except OSError:
         return False
 
@@ -303,7 +303,7 @@ class Watcher:
 
     def __init__(self, path: str | Path, run: str, screen: Callable[[], Frame | None] | None = None) -> None:
         self.path, self.run, self.screen, self.lock = Path(path), run, screen, threading.Lock()  # screen: the newest frame, if any
-        if not build.cache_info().currsize:
+        if not build.cache_info().currsize and not refuses(self.path):
             threading.Thread(target=build, daemon=True).start()  # the first failure would wait for git on the event loop
         self.asked = self.app = self.up = ""  # up: the app the client says is in front now
         self.no_shot = False  # this request involved typing: no picture of his screen
@@ -320,6 +320,8 @@ class Watcher:
 
     def observe(self, rec: dict[str, Any]) -> None:
         with contextlib.suppress(Exception), self.lock:
+            if refuses(self.path):  # nothing can be written: no picture, no step, no thread is worked at
+                return
             if handler := self.handlers.get(rec.get("type")):
                 handler(rec)
 
@@ -337,7 +339,7 @@ class Watcher:
         s = req.shown
         lines = s.get("lines") or []
         hide = _secret or s.get("no_shot", False) or VAULT.search(s.get("app", "")) or VAULT.search(self.up)  # this picture was taken at the start: hide it as the later one is
-        record(self.path, kind, scrub(why, *self.typed), app=s.get("app", self.app), asked=s.get("asked", "") if asked is None else asked, run=self.run,
+        record(self.path, kind, scrub(why, *self.typed), app=scrub(s.get("app", self.app), *self.typed), asked=s.get("asked", "") if asked is None else asked, run=self.run,
                t=req.end, jpeg=None if hide else self._jpeg({"t": self.truth.now}), before=None if hide else req.before, took=s.get("took"),
                sent=[{"line": redact(line), "sent": x.sent, "replied": x.replied} for line, x in zip(lines, req.steps, strict=False)])
 
@@ -353,7 +355,7 @@ class Watcher:
         self.hit = self.hit or kind not in SOFT
         if kind not in SOFT:
             self.truth.failed()
-        record(self.path, kind, scrub(why, *self.typed), app=self.app, asked=self.mark if asked is None and self.mark else scrub(self.asked if asked is None else asked, *self.typed),
+        record(self.path, kind, scrub(why, *self.typed), app=scrub(self.app, *self.typed), asked=self.mark if asked is None and self.mark else scrub(self.asked if asked is None else asked, *self.typed),
                run=self.run, elements=elements, t=rec.get("t"), jpeg=self._jpeg(rec))
 
     def _jpeg(self, rec: dict[str, Any]) -> bytes | None:

@@ -9,7 +9,7 @@ from freefall import issues, records
 from freefall.cli import main
 from freefall.clock import ActionTiming
 from freefall.commands import quote
-from freefall.issues_clean import shown_title
+from freefall.issues_clean import request_kind, shown_title
 from freefall.recipes import Recipes
 from freefall.telemetry import Telemetry, read_run
 
@@ -35,8 +35,8 @@ def events(x):  # every event the engine writes, with the text in every field it
             ("rejected", {"raw": cmd, "reason": x}), ("decision", {"answers": [{"text": x}]}), ("point", {"instruction": x, "detail": x}), ("later_event", {"note": x})]
 
 
-def tele(tmp_path, name="s_" + "1" * 32):
-    return Telemetry(tmp_path / "runs", SimpleNamespace(now=lambda: 100.0), session_id=name)
+def tele(tmp_path, name="s_" + "1" * 32, issues=None):
+    return Telemetry(tmp_path / "runs", SimpleNamespace(now=lambda: 100.0), session_id=name, issues=issues)
 
 
 def old(path, age_days=20, text=""):
@@ -143,5 +143,35 @@ def test_a_secret_stays_out_of_the_app_history_the_recipes_and_the_list(tmp_path
     t.event("turn", turn=1, context="Task: Open Notes\nFront app: Safari", elements=3)
     t.event("provider_error", error="ProviderError: bad ya29.a0AfH6SMBxxxxxxxxxxxx")
     assert not [x for x in ("zebra", "a0AfH6SMB") if x in issues.default_path().read_text() + t.path.read_text()]
-    issues.write(tmp_path, {"at": "2026-12-15T00:00:00Z", "kind": "slow"})  # a folder where the list should be: refused at once, with nothing started
-    assert str(tmp_path) not in issues._tidied and issues.refuses(tmp_path)
+
+
+def test_a_bare_card_number_or_a_password_said_first_is_kept_nowhere(tmp_path, monkeypatch):
+    monkeypatch.setattr(issues, "REPEAT_S", 0)
+    for n, (said, piece) in enumerate([("pay with card 4111111111111111", "4111"), ("pay with 4111 1111 1111 1111", "4111"), ("enter Hunter2zebra as the password", "Hunter2zebra"),
+                                       ("use Hunter2zebra as my password", "Hunter2zebra"), ("pon Hunter2zebra como contraseña", "Hunter2zebra"), ("Hunter2zebra es mi contraseña", "Hunter2zebra"),
+                                       ("Hunter2zebra is my password", "Hunter2zebra"), ("use correct horse as the password", "horse"),
+                                       ("the password is on the desk", "desk")]):  # the last: no way to tell a password from a place, so it is kept as one
+        t, kept = tele(tmp_path, f"s_{n:032}", tmp_path / f"list{n}.jsonl"), tmp_path / f"list{n}.jsonl"
+        t.event("task_start", task_id="1", mode="background")
+        for type_, fields in events(said):
+            t.event(type_, **fields)
+        records._thread.join()
+        assert piece.lower() not in (t.path.read_text() + kept.read_text() + shown_title(said)).lower() and not Recipes(tmp_path / f"r{n}.json").learn(said, "Notes", ['open "Notes"']), said
+    for ordinary in ("open the password settings", "reset my password", "what is my password", "call 6123 4567", "call 6123456789012", "find order 4111111111111112"):  # 13 digits that are no card
+        assert request_kind(ordinary) == "", ordinary
+
+
+def test_a_list_path_that_is_a_folder_costs_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(issues, "_secret", False)
+    monkeypatch.setattr(issues, "_typed_at", -1e9)
+    locked = tmp_path / "locked.jsonl"
+    locked.write_text("")
+    locked.chmod(0)  # a file he cannot read or write is as useless as a folder
+    asked = []
+    for path in (tmp_path / "issues.jsonl", locked):
+        path.mkdir() if path.name == "issues.jsonl" else None
+        w = issues.Watcher(path, "r", screen=lambda: asked.append("screen"))
+        for type_, fields in (("task_start", {}), ("turn", {"context": "Task: Open Notes\nFront app: Notes", "elements": 3}), ("refusal", {"kind": "refused", "reason": "x"}), ("run_done", {"status": "error", "error": "y"})):
+            w.observe({"t": 1.0, "type": type_, **fields})
+    locked.chmod(0o600)
+    assert asked == [] and sorted(p.name for p in tmp_path.iterdir()) == ["issues.jsonl", "locked.jsonl"]

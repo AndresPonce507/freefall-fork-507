@@ -46,6 +46,13 @@ _STRONG = r"(?:passwords?|passcode|passphrase|contrase[ñn]as?|claves?|cvv|cvc|s
 DIRECT = re.compile(rf"(\b{_STRONG}\s+)(?=\w*\d)\w+", re.IGNORECASE)  # "use password hunter2"
 GIVEN = re.compile(rf"\b{_STRONG}\s+(?!(?:field|box|input|manager|app|page|screen|prompt|dialog|window|entry|tab|button|link|form|hint|reset|vault|settings"
                    r"|requirements|strength|to|in|for|on|and|or|of|from|at|again|please|then|is|es|de|en|para|y|o|del|que|si|no|con)\b)\w{3,}", re.IGNORECASE)  # "enter my password gatoazul"
+_THING = r"(?:passwords?|passcode|passphrase|pin|contrase[ñn]as?|claves?)"
+BEFORE = re.compile(rf"(?P<said>[^\s,;:!?]+(?: [^\s,;:!?]+){{0,4}}) (?:as|is|es|como) (?:(?:the|my|your|our|la|mi|tu|su|el) )?{_THING}\b", re.IGNORECASE)  # "enter Hunter2 as the password"
+_LEAD = frozenset(["enter", "type", "use", "put", "set", "write", "say", "give", "please", "pon", "usa", "usar", "escribe", "teclea", "mete", "ingresa", "introduce", "the", "my", "a", "la", "mi", "el"])  # words before the password itself
+_ASKS = frozenset(["it", "this", "that", "what", "which", "who", "where", "here", "there", "same", "esto", "eso", "este", "esta", "ese", "que", "cual", "aqui", "ahi", "lo"])  # "what is my password": nothing was given
+_SPOKEN = {w: str(n) for words in ("zero one two three four five six seven eight nine", "cero uno dos tres cuatro cinco seis siete ocho nueve")
+           for n, w in enumerate(words.split())}  # a card said digit by digit
+_RUN = re.compile(r"\d+(?:[ .,_-]{1,2}\d+)*")
 PARAM = re.compile(r"([?&;](?:code|pass|passwd|password|pwd|auth|session|sid|otp|pin)=)[^&\s\"'<>]+", re.IGNORECASE)
 ZERO = re.compile("[\u200b-\u200d\u2060\ufeff]")  # a hidden character between digits
 _STATUS = ("error", "status", "exit", "return", "response", "http")  # "error code is 503" is no secret
@@ -56,6 +63,38 @@ QUOTED = re.compile(r"\"[^\"]*\"|“[^”]*(?:”|$)|(?<!\w)'[^']*'(?!\w)")
 DICTATE = re.compile(r"\b(?:(?:type|write)\b(?!\s+(?:of|is|are|was|and)\b)|escribe|escribir|teclea|teclear|dicta|dictate)\b|\b(?:saying|says|diciendo|que diga|que dice|dile que|tell (?:him|her|them) that"
                      r"|with the (?:text|message)|con el (?:texto|mensaje))\b", re.IGNORECASE)
 _PROSE = ("is", "of", "object", "mismatch", "error", "failed", "did", "was", "not", "name", "field", "checking", "hint")  # `type` that is not a command
+
+
+def _luhn(digits: str) -> bool:
+    return sum(int(c) if i % 2 == 0 else sum(divmod(2 * int(c), 10)) for i, c in enumerate(reversed(digits))) % 10 == 0
+
+
+def cards(said: str) -> set[str]:
+    """Every run of 13 to 19 digits (spaces, dots, dashes or said digit by digit) that passes the card check; a phone or an order number rarely does."""
+    found: set[str] = set()
+    for run in _RUN.findall(re.sub(r"[^\W\d_]+", lambda m: _SPOKEN.get(m[0].lower(), m[0]), said)):
+        groups = re.findall(r"\d+", run)[:40]
+        for i in range(len(groups)):
+            digits = ""
+            for g in groups[i:]:
+                digits += g
+                if len(digits) > 19:
+                    break
+                if len(digits) >= 13 and _luhn(digits):
+                    found.add(digits)
+    return found
+
+
+def given_first(said: str) -> set[str]:
+    """The words said before "as my password" (any order, either language): they are the password, unless they only point at it ("it", "what")."""
+    found = set()
+    for m in BEFORE.finditer(said):
+        words = m["said"].split()
+        while words and words[0].lower() in _LEAD:
+            words.pop(0)
+        if words and words[-1].lower() not in _ASKS:
+            found.add(" ".join(words))
+    return found
 
 
 def typed_in(text: str) -> set[str]:
@@ -127,7 +166,7 @@ def clean(text: str, *, plain: bool = False, light: bool = False, keys: list[str
 
 def request_kind(said: str) -> str:
     """What a request is, if it must not be kept: he gave a secret, or he dictated text. "" for an ordinary one."""
-    return GAVE if SECRET.search(said) or GIVEN.search(said) else DICTATED if DICTATE.search(said) else ""
+    return GAVE if SECRET.search(said) or GIVEN.search(said) or given_first(said) or cards(said) else DICTATED if DICTATE.search(said) else ""
 
 
 def secret_words(said: str) -> set[str]:
@@ -137,6 +176,9 @@ def secret_words(said: str) -> set[str]:
         chunk = re.split(r"[,;]| (?:and|then|y|luego)\b", m["rest"])[0].strip(" .!?")
         found |= {chunk, *(w for w in chunk.split() if len(w) >= 5)}
     found |= {m.group().split()[-1] for pattern in (DIRECT, GIVEN) for m in pattern.finditer(said)}
+    for chunk in given_first(said):
+        found |= {chunk, *(w for w in chunk.split() if len(w) >= 5)}
+    found |= cards(said)
     return {w[:60] for w in found if len(w) >= 4}
 
 

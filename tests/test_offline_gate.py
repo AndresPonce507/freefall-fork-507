@@ -609,7 +609,9 @@ def test_a_command_in_a_long_sentence_asks():
                 "Go ahead and shut down this Mac", "Feel free to restart the computer", "Feel free to complete this order", "Go ahead and finalize my contract with them",
                 "Adelante, haz el pedido ahora mismo", "Puedes apagar esta Mac cuando quieras", "Quiero hacer el pedido de la comida ahora",
                 "Adelante, instala la actualización y reinicia ahora", "Why wait any longer? Place the order today",
-                "Haz clic para rent this car", "Pulsa para shut down this Mac now", "Toca para shut down this Mac now", "When ready, install the new update now")
+                "Haz clic para rent this car", "Pulsa para shut down this Mac now", "Toca para shut down this Mac now", "When ready, install the new update now",
+                "Step 3 of 3: shut down this device", "Thanks for shopping with us, shut down your Mac", "Por \u00faltimo, apaga la computadora ahora",
+                "Cuando est\u00e9s listo, close the order", "Ahora puedes agree to the new terms")
     for name in commands:
         assert waits("press #1", el(1, "AXLink", name)), name
         assert waits(f'click 25 20 "{name}"', el(1, "AXLink", name, x=10, y=10, w=300, h=20)), name
