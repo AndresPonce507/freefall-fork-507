@@ -1,5 +1,8 @@
 import json
 
+import pytest
+
+from freefall.cli import build_parser, main
 from freefall.config import Config, load_config, split_spec
 from freefall.decide import DECIDERS, get_decider
 from freefall.providers import VENDORS, _warn_old_vendor, get_provider
@@ -57,9 +60,19 @@ def test_working_directory_config_cannot_reroute_keys_or_weaken_checks(monkeypat
     assert cfg.max_turns == 3  # harmless settings still apply
     defaults = Config()
     assert cfg.decider == defaults.decider and cfg.risk_threshold == defaults.risk_threshold
-    assert cfg.confirmations is True  # a cloned repo cannot turn off ask-before-send/delete/pay
     assert cfg.dexter_url == "" and cfg.key_envs["dexter"] == ["FREEFALL_DEXTER_KEY"]
-    assert "ignoring decider, risk_threshold, confirmations, dexter_url, keys" in capsys.readouterr().err
+    assert "ignoring decider, risk_threshold, dexter_url, keys" in capsys.readouterr().err
     # An explicit --config path keeps full trust.
     explicit = load_config(tmp_path / "freefall.toml")
-    assert explicit.decider == "fake" and explicit.confirmations is False
+    assert explicit.decider == "fake" and not hasattr(explicit, "confirmations")  # an old confirmations line is ignored
+
+
+def test_a_mistyped_true_or_false_stops_start_with_a_plain_error(monkeypatch, capsys):
+    monkeypatch.setenv("FREEFALL_DRY_RUN", "flase")
+    assert main(["run", "--text", "hi"]) == 2
+    assert "FREEFALL_DRY_RUN: 'flase' is not true or false" in capsys.readouterr().err
+
+
+def test_the_ask_first_rule_has_no_command_line_off_switch():
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["run", "--no-confirm"])

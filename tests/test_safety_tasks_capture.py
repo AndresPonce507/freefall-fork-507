@@ -39,12 +39,12 @@ def test_rule_confirm_beats_low_risk():
         assert run(SafetyGate(FakeDecider({"risk": 0})).check(parse_line(line))).action == "confirm", line
 
 
-def test_decider_risk_threshold_and_normalization():
+def test_decider_risk_can_add_an_ask_never_remove_one():
     gate = SafetyGate(FakeDecider({"risk": 4}), threshold=0.6, levels=5)
-    v = run(gate.check(parse_line("click 10 10")))
+    v = run(gate.check(parse_line('type "hello"')))
     assert v.action == "confirm" and v.risk == 1.0
-    v = run(SafetyGate(FakeDecider({"risk": 1}), levels=5).check(parse_line("click 10 10")))
-    assert v.action == "allow" and v.risk == 0.25
+    assert run(SafetyGate(FakeDecider({"risk": 1}), levels=5).check(parse_line('type "hello"'))).action == "allow"
+    assert run(SafetyGate(FakeDecider({"risk": 0})).check(parse_line("click 10 10"))).action == "confirm"  # nothing listed there
 
 
 def test_confirmation_cannot_be_split_or_padded():
@@ -57,21 +57,25 @@ def test_only_irreversible_actions_ask():
     # Holds, drags, pastes, quitting and input while something is held run
     # without a prompt; only sends, deletes, payments and credentials ask.
     gate = SafetyGate(FakeDecider({"risk": 0}))
-    for line in ("press cmd+q", "press cmd+option+escape", "press cmd+v", "drag 1 2 3 4", "hold cmd",
-                 "press q", "release cmd", "hold mouse", "move 1 1", "release mouse", "hold shift", "click 5 5"):
+    for line in ("press cmd+q", "press cmd+option+escape", "press cmd+v", "hold cmd",
+                 "press q", "release cmd", "move 1 1", "release mouse", "hold shift"):
         assert run(gate.check(parse_line(line))).action == "allow", line
     local = SafetyGate(None)  # no checker: the offline guard
     # With no element list, a pixel click or Return says nothing about its target, so it asks.
-    for line in ("click 10 10", "press return"):
+    for line in ("click 10 10", "press return", "drag 1 2 3 4", "hold mouse"):
         assert run(local.check(parse_line(line), None, "Task: tidy the desktop")).action == "confirm", line
     assert run(local.check(parse_line('type "hello there"'))).action == "allow"
 
 
-def test_confirmations_off_never_asks_but_deny_rules_hold():
-    gate = SafetyGate(FakeDecider({"risk": 4}), live=True, confirmations=False)
-    v = run(gate.check(parse_line("click 10 10")))
-    assert v.action == "allow" and "confirmations off" in v.reason and v.risk == 1.0
-    assert run(gate.check(parse_line("press cmd+delete"))).action == "allow"
+def test_cmd_delete_asks_and_deny_rules_hold():
+    asked = []
+
+    async def no(cmd, verdict):
+        asked.append(cmd.raw)
+        return False
+
+    gate = SafetyGate(FakeDecider({"risk": 0}), live=True, confirm=no)
+    assert run(gate.check(parse_line("press cmd+delete"))).action == "deny" and asked == ["press cmd+delete"]
     assert run(gate.check(parse_line('type "sudo rm -rf /"'))).action == "deny"
 
 

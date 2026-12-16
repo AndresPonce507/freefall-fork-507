@@ -57,7 +57,7 @@ def test_small_scroll_words_run_on_the_mac(monkeypatch):
     claude = Spy(delay_s=0.05)
     use_claude(monkeypatch, claude)
     rows = [("Scroll down a tiny bit", "240"), ("Tiny bit less", "120"), ("more", "180"),
-            ("Scroll down the same amount", "180"), ("scroll down less", "90"), ("un poquito", "45"), ("menos", "40"),
+            ("Scroll down the same amount", "180"), ("scroll down less", "90"), ("un poquito", "90"), ("menos", "45"),
             ("Do you want to have more kids just so scroll down", "960")]  # the last: his words, then the command
 
     async def run():

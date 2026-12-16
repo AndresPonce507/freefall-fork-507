@@ -149,7 +149,7 @@ public enum ElementOrdering {
         }
         var chosen = sorted
         if sorted.count > limit {
-            func rank(_ e: ElementEntry<Ref>) -> Int { (e.actionable ? 0 : 2) + (e.inMain ? 0 : 1) }
+            func rank(_ e: ElementEntry<Ref>) -> Int { e.info.role == "AXTab" ? 0 : (e.actionable ? 0 : 2) + (e.inMain ? 0 : 1) }  // the tab strip is toolbar, and "go to the X tab" needs it
             let byRank = sorted.indices.sorted { (rank(sorted[$0].element), $0) < (rank(sorted[$1].element), $1) }
             let keep = Set(byRank.prefix(max(0, limit)).map { sorted[$0].offset })
             chosen = sorted.filter { keep.contains($0.offset) }

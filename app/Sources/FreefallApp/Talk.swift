@@ -89,6 +89,8 @@ final class Talk {
     private var failures = 0
     private var kept: [Data] = []
     private var finishAsked = false
+    /// He pressed again while the last words were finishing: the microphone opens when they have closed.
+    private var again = false
     private var generation = 0
     private var utterance = 1
     private var sentWords = false
@@ -110,6 +112,10 @@ final class Talk {
 
     func start() {
         session()?.stopSpeaking()
+        guard !open || !finishAsked else {
+            again = true
+            return onPhase(.listening)  // on again, so letting go now is a stop
+        }
         guard !open else { return }
         lostTold = false
         guard mic.permission != .denied, mic.permission != .restricted else { return onError(Self.noPermission) }
@@ -134,7 +140,11 @@ final class Talk {
 
     /// The second press: end the words not settled yet, let them run, then close.
     func finish() {
-        guard open, !finishAsked else { return }
+        guard open else { return }
+        guard !finishAsked else {  // a stop before the reopen cancels the reopen
+            if again { again = false; onPhase(.thinking) }
+            return
+        }
         finishAsked = true
         mic.stop()  // its last piece of sound comes out first
         onPhase(.thinking)
@@ -145,6 +155,7 @@ final class Talk {
     /// Esc twice or a lost connection: close and send nothing more.
     func drop() {
         waiting.discard()
+        again = false
         guard open else { return }
         sentWords = false
         shutDown(.idle)
@@ -336,6 +347,11 @@ final class Talk {
         onLevel(0)
         if phase != .thinking { onPhase(phase) }
         if sentWords { linger() } else { settle() }
+        if again {
+            again = false
+            start()
+            if !open { onPhase(.idle) }  // it would not open: no longer "on"
+        }
     }
 
     private func linger() { _ = later(Self.lingerSeconds) { [weak self] in self?.settle() } }
@@ -395,13 +411,14 @@ final class Talk {
 extension AppState {
     /// The one Talk of the app, wired to the microphone, the current session and the popover.
     func makeTalk() -> Talk {
-        let t = Talk(mic: mic, makeEar: Self.makeEar, later: Talk.mainLater)
+        let t = Talk(mic: mic, makeEar: makeEar, later: Talk.mainLater)
         t.session = { [weak self] in self?.session }
         t.keepActive = { [weak self] in
             guard let self else { return false }
             return TalkKey.working(tasks: tasks, session: brainSession, connected: status == .connected)
         }
         t.onLevel = { [weak self] in self?.overlay.model.setMicLevel($0) }
+        mic.onIdleChange = { [weak t] in t?.prepareMic() }
         t.onError = { [weak self] why in
             self?.talkError = why
             self?.overlay.model.showError(why)
@@ -423,11 +440,19 @@ extension AppState {
         Task { @MainActor in if let note = await Ears.notice(Locale.preferredLanguages) { talkError = note } }
     }
 
+    /// A sentence the ear was only guessing at is not run; he is told, not left in silence.
+    func earDropped() {
+        talkError = Ears.otherLanguage + ". Choose your language in Settings > Voice."
+        overlay.model.showError(Ears.otherLanguage)
+    }
+
     /// The Mac's own recogniser, started with the names on screen; nil when this Mac has none.
-    static func makeEar(_ hints: [String], _ onText: @escaping (String, Bool) -> Void, _ onError: @escaping (Error) -> Void,
-                        _ done: @escaping (Ear?) -> Void) {
+    func makeEar(_ hints: [String], _ onText: @escaping (String, Bool) -> Void, _ onError: @escaping (Error) -> Void,
+                 _ done: @escaping (Ear?) -> Void) {
+        let locale = Ears.locale(defaults.string(forKey: Ears.languageKey))
         Task { @MainActor in
-            guard let ear = await Ears.make(locale: .current) else { return done(nil) }
+            let dropped = { DispatchQueue.main.async { [weak self] in self?.earDropped() } }
+            guard let ear = await Ears.make(locale: locale, onDropped: dropped) else { return done(nil) }
             ear.onText = onText
             ear.onError = onError
             do {

@@ -66,6 +66,8 @@ public final class Executor {
     public internal(set) var lastPID: pid_t?
     /// The app `open` just brought up; keys go there until he moves to another app.
     var opened: OpenedApp?
+    /// The app this task acts on; with no target app, keys and typing stay inside it (see `enterTask`).
+    var taskApp: TaskApp?
     /// Background mode tries AX before events. Off = always CGEventPostToPid.
     public var preferAX = true
     /// OS events actually posted (not planned), for proofs and tests.
@@ -251,16 +253,15 @@ public final class Executor {
             }
             if let c = cursor, let o = opened, planned.contains(where: { $0.kind == .mouseDown }),
                case .app(let p) = ownerAt(c), p != o.pid { opened = nil }  // a click on another app ends the opened app
-            if planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }), let why = driveKeyRefusal() {
-                return ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor)
-            }
+            if let out = driveKeys(cmd, planned: planned, cursor: cursor) { return out }
             let t = clock.now()
+            let exact: Exact?
             do {
-                try postTyped(cmd, planned, to: .system)
+                exact = try postTyped(cmd, planned, to: .system)
             } catch {
                 return ExecOutcome(ok: false, error: "\(error)", via: "hid-events", planned: planned, cursor: cursor)
             }
-            return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "hid-events", postedAt: t, planned: planned, cursor: cursor)
+            return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "hid-events", postedAt: t, observed: Self.observed(exact), planned: planned, cursor: cursor)
         case .background:
             return background(cmd, planned: planned, planHeld: planHeld, cursor: cursor)
         }
@@ -277,8 +278,9 @@ public final class Executor {
     func postAll(_ evs: [OSEvent], to target: PostTarget) throws {
         do {
             for e in evs {
-                if target == .system { OwnShortcut.noted(e) }
-                try poster.post(e, to: target)
+                let to = OwnShortcut.route(e, target, front: frontmostPID)
+                if to == .system { OwnShortcut.noted(e) }
+                try poster.post(e, to: to)
                 if e.kind != .sleep { postedCount += 1 }
                 // Track only events actually posted, including partial chords and drags.
                 switch e.kind {
@@ -311,50 +313,28 @@ public final class Executor {
     func background(_ cmd: Command, planned: [OSEvent], planHeld: HeldState, cursor: CGPoint?) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor) }
 
-        switch cmd {
-        case .say, .done, .note, .taskAdd, .taskActivate, .taskDone:
-            return ExecOutcome(ok: true, via: "noop", postedAt: clock.now(), planned: planned)
-        case .wait(let ms):
-            usleep(useconds_t(max(0, ms)) * 1000)
-            return ExecOutcome(ok: true, via: "noop", postedAt: clock.now(), planned: planned)
-        case .inspect:
-            guard let p = cursor, let pid = targetPID(at: p) else { return noTarget(cursor, planned: planned, cursor: cursor) }
-            let node = AXNode.application(pid: pid).element(at: p)
-            return ExecOutcome(ok: true, via: "ax-read", postedAt: clock.now(), observed: node?.summary ?? [:], planned: planned, cursor: cursor)
-        default:
-            break
-        }
-
+        if let out = withoutInput(cmd, planned: planned, cursor: cursor) { return out }
         guard let pid = pidFor(cmd, at: cursor) else { return noTarget(cursor, planned: planned, cursor: cursor) }
+        if let why = enterTask(cmd, pid: pid, cursor: cursor) { return fail(why) }
         if releasedHeld(awayFrom: pid) { return fail("target_changed") }
         lastPID = pid
         endOpened(unlessOn: pid, cursor: cursor)
         let app = AXNode.application(pid: pid)
         if case .scroll = cmd { return scrolled(planned: planned, pid: pid, cursor: cursor) }
 
-        // AX first.
-        switch preferAX ? cmd : .wait(ms: 0) {
-        case .click(_, _, let button, let count) where button == .left && count == 1:
-            if let p = cursor, let hit = app.elementOrDeepest(at: p) {
-                if let out = axClick(hit, planned: planned, cursor: p) { return out }
-            }
-        case .type(let text):
-            if let out = axType(text, app: app, planned: planned) { return out }
-        case .press(let keys) where keys.count == 1:
-            if let out = axPress(keys[0], app: app, planned: planned) { return out }
-        default:
-            break
-        }
+        if preferAX, let out = axFirst(cmd, app: app, planned: planned, cursor: cursor) { return out }
 
         // Fallback: events to the process; the real pointer stays put.
         let t = clock.now()
+        let exact: Exact?
         do {
-            try postTyped(cmd, planned, to: .process(pid))
+            exact = try postTyped(cmd, planned, to: .process(pid))
         } catch {
             return fail("\(error)")
         }
         var observed: [String: String] = ["pid": String(pid)]
         if let f = app.focused { observed.merge(f.summary.mapValues { $0 }, uniquingKeysWith: { a, _ in a }) }
+        observed.merge(Self.observed(exact)) { _, new in new }
         return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "pid-events", postedAt: t, observed: observed, planned: planned, cursor: cursor)
     }
 
@@ -474,7 +454,10 @@ public final class Executor {
         if let err = performOpen(target, true) { return fail(err) }
         // Answer once the app runs with a window, or after 3 s, so the next line does not race its launch.
         guard awaitWindow(target), !stopped() else { return fail("stopped") }
-        if let pid = openedPID(target) { opened = OpenedApp(pid: pid, frontAtOpen: front) }
+        if let pid = openedPID(target) {
+            opened = OpenedApp(pid: pid, frontAtOpen: front)
+            taskApp = TaskApp(pid: pid, at: clock.now())
+        }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: ["open": kind])
     }
 
@@ -484,6 +467,7 @@ public final class Executor {
     /// (for `computer.input.nack.released`).
     @discardableResult
     public func releaseAll() -> [String] {
+        taskApp = nil  // a stop ends the task
         let names = held.names
         guard !names.isEmpty else { return [] }
         let evs = EventPlanner.releaseAll(&held)

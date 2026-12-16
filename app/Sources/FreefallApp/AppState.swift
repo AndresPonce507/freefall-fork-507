@@ -76,9 +76,6 @@ final class AppState: ObservableObject {
     @Published var provider: String { didSet { defaults.set(provider, forKey: "provider") } }
     @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
-    /// Ask before sending, deleting, paying or entering credentials (default
-    /// on). Off: Freefall never asks. Sent to the brain in session.create.
-    @Published var confirmRisky: Bool { didSet { defaults.set(confirmRisky, forKey: "confirmRisky"); captureChanged(oldValue != confirmRisky) } }
     /// The Mac's own arrow becomes the Freefall icon while the app is on (a new key: the old "showBuddy" never counts).
     @Published var pointerIcon: Bool { didSet { defaults.set(pointerIcon, forKey: "pointerIcon") } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
@@ -113,6 +110,8 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// The language the ear listens in: a language code, or empty for the Mac's own.
+    @Published var earLanguage: String { didSet { defaults.set(earLanguage, forKey: Ears.languageKey) } }
     // Spoken replies (Settings > Voice). Applied to the next session.
     @Published var voiceOn: Bool { didSet { defaults.set(voiceOn, forKey: "voiceOn"); speechChanged() } }
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
@@ -173,7 +172,6 @@ final class AppState: ObservableObject {
         model = start.model
         self.consent = consent
         driveConsent = d.bool(forKey: "driveConsent")
-        confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         pointerIcon = d.object(forKey: "pointerIcon") as? Bool ?? true
         speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
@@ -181,6 +179,7 @@ final class AppState: ObservableObject {
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
+        earLanguage = d.string(forKey: Ears.languageKey) ?? ""
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? true
         let voice = d.string(forKey: "voiceName") ?? ""
         voiceName = SystemSpeech.voices.contains { $0.id == voice } ? voice : ""  // an old cloud voice name is no voice here
@@ -277,6 +276,7 @@ final class AppState: ObservableObject {
     // MARK: - Session
 
     var connectionAttempt = UUID()
+    var lastRedial: Date?
 
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
@@ -356,7 +356,6 @@ final class AppState: ObservableObject {
         cfg.driveConsent = driveConsent
         cfg.captureMode = captureMode
         cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
-        cfg.confirmations = confirmRisky
         cfg.captureEnabled = disclosureAccepted
         cfg.pointerTolerance = pointerTolerance
         cfg.capture.includeOwnWindows = letModelSeeFreefall
@@ -377,9 +376,7 @@ final class AppState: ObservableObject {
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
             guard let self, let s, self.session === s else { return }
-            self.status = .unreachable(why)
-            self.engineLost()
-            self.failPending(why)
+            self.sessionClosed(why) { self.connect() }
         }
         s.events.halted = { [weak self, weak s] in
             guard let self, let s, self.session === s else { return }
@@ -464,7 +461,7 @@ final class AppState: ObservableObject {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
-        if session == nil || status != .connected { connect() }
+        if status != .connecting, session == nil || status != .connected { connect() }  // a connection being made is kept
         talk.start()
     }
 

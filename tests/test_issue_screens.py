@@ -77,9 +77,10 @@ def test_typing_or_a_secret_request_keeps_no_picture(tmp_path, monkeypatch):
     assert len(pictures()) == 1
 
 
-def test_a_password_manager_in_front_is_never_pictured(tmp_path):
+def test_a_password_manager_in_front_is_never_pictured(tmp_path, monkeypatch):
+    monkeypatch.setattr(issues, "REPEAT_S", 0)  # each app's problem is written, not folded into the first
     t = watch(tmp_path)
-    for n, app in enumerate(("1Password", "Passwords", "Keychain Access", "Bitwarden")):
+    for n, app in enumerate(("1Password", "Passwords", "Keychain Access", "Bitwarden", "Authy Desktop", "KeePassXC", "Proton Pass", "Contraseñas")):
         t.front(app)  # the client says what is in front
         t.event("provider_error", error=f"ProviderError: {n}")
     t.front("Safari")

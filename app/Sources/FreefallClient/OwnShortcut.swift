@@ -14,6 +14,12 @@ public enum OwnShortcut {
         lock.withLock { postedAt = ProcessInfo.processInfo.systemUptime }
     }
 
+    /// ⌘R is also Freefall's talk key: at the HID stream its hot key takes the press, so a ⌘R the plan posts goes to the app in front by pid.
+    static func route(_ e: OSEvent, _ target: PostTarget, front: () -> pid_t?) -> PostTarget {
+        guard target == .system, e.key == "r", e.flags & Keys.flags(for: ["cmd"]) != 0, let front = front() else { return target }
+        return .process(front)
+    }
+
     /// True while a ⌘R that Freefall posted is still on its way to the hot key.
     public static func isOwn() -> Bool {
         lock.withLock { ProcessInfo.processInfo.systemUptime - postedAt < quietSeconds }

@@ -178,8 +178,8 @@ struct AXReading<Node> {
             if let v, !Self.isError(v) { by[slot] = v }
         }
         func text(_ s: AXSlot) -> String { (by[s] as? String) ?? (by[s] as? NSNumber)?.stringValue ?? "" }
-        role = text(.role)
         subrole = text(.subrole)
+        role = subrole == "AXTabButton" ? "AXTab" : text(.role)  // a tab is a radio button to AX; the brain calls it a tab
         title = text(.title)
         label = text(.label)
         identifier = text(.identifier)

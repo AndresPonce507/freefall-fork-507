@@ -15,12 +15,13 @@ from freefall.clock import SessionClock
 from freefall.commands import parse_line
 from freefall.decide.fake import FakeDecider
 from freefall.elements import ElementStore, parse_table
-from freefall.providers.base import ProviderError
+from freefall.providers.base import Ended, ProviderError
 from freefall.providers.fake import FakeProvider
 from freefall.recipes import Recipes
 from freefall.safety.gate import SafetyGate, Verdict
 from freefall.safety.killswitch import KillSwitch
 from freefall.server.dispatch import WireSink
+from freefall.server.early import FirstAnswer, Started
 from freefall.telemetry import Telemetry, read_run
 from freefall.types import Frame
 
@@ -106,6 +107,14 @@ def test_a_missing_name_ends_the_run_there_and_claude_is_told_which(monkeypatch)
     assert not two[1].seen and 'press "Reply" did not run' in two[0].provider.calls[1]["messages"][1].content
 
 
+def test_a_refused_line_stops_the_rest_of_its_turn_and_its_done():
+    brain, sink, _ = make(['press "Reply"\ntype "hello" in "Subject"\npress "Archive"\ndone "all sent"\n', "done\n"],
+                          tbl(el(1, "Reply"), el(2, "Archive")))
+    run(brain)
+    assert sink.seen == ["press #1"] and len(brain.provider.calls) == 2  # the done did not end the task
+    assert "rejected" in brain.provider.calls[1]["messages"][1].content
+
+
 class Spy(SafetyGate):
     """Records what the guard is given and allows everything."""
 
@@ -140,7 +149,7 @@ def test_the_guard_sees_the_bound_element_the_front_app_the_menu_and_the_step_be
     risky = [el(1, "Send…"), el(2, "Enviar"), el(3, "Continue"), el(4, "OK"), el(5, "Transfer"),
              el(6, "Reply", label="Send message"), el(7, "Archive")]
     brain, sink = asks('press "Send"', 'press "Enviar"', 'press "Continue"', 'press "OK"', 'press "Transfer"',
-                       'press "Reply"', 'hold return', 'press "Archive"', els=risky, max_turns=1)
+                       'press "Reply"', 'press "Archive"', 'hold return', els=risky, max_turns=1)
     assert sink.seen == ["press #7"] and sum("(denied" in c for c in brain.confirmed) == 6
     assert any("rejected 'hold return'" in f for f in brain.feedback)
     # The step before is the bound one: a secret field just focused stays secret.
@@ -195,6 +204,21 @@ def test_a_passing_provider_error_is_retried_once_not_twice(tmp_path):
     assert next(e for e in read_run(brain.telemetry.path) if e["type"] == "turn")["elements"] is None  # no list is not an empty one
 
 
+class Limit(Flaky):  # every ask ends the request: the plan limit, a sign-out, offline
+    async def stream(self, *_, **__):
+        self.calls += 1
+        raise Ended("limit")
+        yield ""
+
+    __aiter__, cancel = lambda self: self.stream(), lambda self: asyncio.sleep(0)  # as the held early answer
+
+
+def test_a_limit_error_asks_claude_once_not_three_times():
+    early, real = Limit(0), Limit(0)
+    brain, _, _ = make("", tbl(el(1, "Reply")), provider=FirstAnswer(Started("x", Frame(b"j", W, H, 0.0), None, early), real), max_turns=1)
+    assert run(brain).status == "error" and early.calls == 1 and real.calls == 0
+
+
 def test_a_click_that_finishes_the_request_needs_no_second_answer():
     def ask(task, script='press "Headline"\n', moved=True):  # the decider alone would send every one of them on to a second turn
         brain, sink, _ = make([script, 'press "Other"\ndone\n'], tbl(el(1, "Headline"), el(2, "Other")), early_done_threshold=0.8, max_turns=3)
@@ -208,6 +232,20 @@ def test_a_click_that_finishes_the_request_needs_no_second_answer():
                                 ("click the headline y escribe gracias", 'press "Headline"\n', True), ("Click the headline", 'press "Headline"\npress "Other"\n', True),
                                 ("Click the headline", 'press "Headline"\n', False)):  # two steps: a second asked; nothing moved: asked as today
         assert ask(task, script, moved)[1][-1] == "press #2", (task, script, moved)
+
+
+def test_first_second_or_last_of_a_kind_is_one_click_too():
+    def ask(task):
+        brain, sink, _ = make(['press "Cats at night 12:03"\n', 'press "Other"\ndone\n'], tbl(el(1, "Cats at night 12:03"), el(2, "Other")), early_done_threshold=0.8, max_turns=3)
+        brain.decider = FakeDecider({"step_done": 0.1})
+        brain.ring.latest()[-1].meta["changed_rect"] = [0, 0, W, H]
+        run(brain, task)
+        return sink.seen
+
+    for task in ("Click on that first video", "click the second result", "Click the last link"):
+        assert ask(task) == ["press #1"], task
+    for task in ("Click that video", "Click on that first video and play it", "click the first reply say thanks"):  # no place in a list, or more asked
+        assert ask(task)[-1] == "press #2", task
 
 
 def test_hidden_tokens_are_in_the_record(tmp_path):
@@ -261,7 +299,6 @@ def test_a_remembered_run_holds_no_mail_titles_no_addresses_with_data_and_no_ste
         (f'press "{title}"\ndone\n', [el(1, title, role="AXRow")], SafetyGate(None)),
         (f'press "{title} and more things"\ndone\n', [el(1, title + " and more things", role="AXLink")], SafetyGate(None)),  # over 40
         ('press "Send"\ndone\n', [el(1, "Send")], SafetyGate(None, live=True, confirm=yes)),
-        ('press "Send"\ndone\n', [el(1, "Send")], SafetyGate(None, live=True, confirmations=False)),
     ):
         brain, *_ = make(script, tbl(*els), gate=gate, max_turns=1)
         run(brain)

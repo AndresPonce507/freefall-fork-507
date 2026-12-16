@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from instant_client import (
     MAIL_TABLE,
     SEND,
@@ -134,7 +135,7 @@ def test_words_that_already_ran_are_not_asked_again(monkeypatch):
     async def run():
         async with running_brain() as mac:
             await play(mac, "u1", [(0, "Scroll down a little bit", False), (500, "Scroll down a little bit scroll down a little more", True)])  # the ear kept the words that ran
-            await wait_until(lambda: scrolls(mac) == ["240", "120"] and not claude.asks, what="only the new words to run")
+            await wait_until(lambda: scrolls(mac) == ["240", "240"] and not claude.asks, what="only the new words to run")
             await play(mac, "u2", [(0, "open Mail", False), (700, "open Mail and reply to Anna", True)])  # a sentence he goes on with still goes whole
             await wait_until(lambda: claude.seen and "open Mail and reply to Anna" in claude.seen[0], what="Claude to get the whole sentence")
 
@@ -289,6 +290,27 @@ def test_at_real_speed_a_scroll_starts_at_once_and_goes_no_further_than_he_said(
             await asyncio.sleep(0.4)
             assert scrolls(mac, start) == ["240", "720"], mac.lines(start)  # one scroll, 960 in all
             assert claude.live == 0 and not [e for e in mac.events[start:] if e.kind == "error"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("scrolled_before", [True, False])  # False: a pause over 15 s, the case measured at 171.67
+def test_a_little_more_is_done_on_the_mac_once_not_asked_of_claude(monkeypatch, scrolled_before):
+    """Real use 2, 171.67: the partial "Scroll down a little" ran 240 early, "more" came 0.3 s later, and the whole sentence went to Claude (400 px)."""
+    claude = Spy(answer='scroll 100 100 0 400\ndone "ok"\n', delay_s=0.3)
+    use_claude(monkeypatch, claude)
+    more = [(0, "Scroll down a", False), (714, "Scroll down a little", False), (1000, "Scroll down a little more", False), (1700, "Scroll down a little more", True)]
+
+    async def run():
+        async with running_brain() as mac:
+            if scrolled_before:
+                await play(mac, "u1", [(0, "Scroll down", False), (900, "Scroll down", True)])
+                await asyncio.sleep(0.3)
+            start, asked = mac.mark(), len(claude.seen)
+            await play(mac, "u2", more)
+            await asyncio.sleep(0.6)
+            assert scrolls(mac, start) == ["240"], mac.lines(start)  # one small step, and not Claude's 400
+            assert not [s for s in claude.seen[asked:] if s.rstrip().endswith("more")], "Claude was asked for the whole sentence"
 
     asyncio.run(run())
 

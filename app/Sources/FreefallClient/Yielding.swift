@@ -18,6 +18,8 @@ final class Yielding {
     /// He touched the Mac and the brain has not said it paused: commands already on their way are stale.
     private(set) var touched = false
     private var paused = false
+    /// Tasks the brain says are active: Claude may be thinking with no step in flight, and his input still counts.
+    private(set) var live = Set<String>()
     var watching = false
     private var over = false
     private var until = 0.0, told = -1.0, since = 0.0, lastMove = -1.0
@@ -25,6 +27,12 @@ final class Yielding {
     static func isPause(_ label: String) -> Bool { label == Self.label || label == Self.waits }
 
     func holds(at now: Double) -> Bool { on && now < until }
+
+    func task(_ id: String, state: String) {
+        if state == "active" { live.insert(id) } else { live.remove(id) }
+    }
+
+    func forgetTasks() { live.removeAll() }
 
     func keep(at now: Double) {
         on = true

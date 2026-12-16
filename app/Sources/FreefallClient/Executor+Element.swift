@@ -15,7 +15,8 @@ extension Executor {
     /// On the whole screen `front` is the app the list was read from; the press goes to that process only while it is
     /// still the app in front (Freefall's own window in front changes nothing).
     public func executeElement(_ cmd: Command, node: AXNode, expected: ElementSnapshot, mapping: Mapping?, front: pid_t? = nil,
-                                live: () -> Bool = { true }) -> ExecOutcome {
+                                live: () -> Bool = { true }, mayMove: Bool = false, read: (AXNode) -> ElementSnapshot? = ElementReader.snapshot,
+                                topFrame: ((CGPoint) -> CGRect?)? = nil) -> ExecOutcome {
         func fail(_ why: String, _ detail: String? = nil) -> ExecOutcome {
             ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
         }
@@ -24,9 +25,9 @@ extension Executor {
         guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
         func behind() -> Bool { targetApp == nil && frontmostPID().map { $0 != pid && $0 != ownPID } != false }
         if behind() { return fail("off_target_element", "the app is no longer in front") }
-        let now = ElementReader.snapshot(node)
+        let now = read(node)
         if !live() { return fail("stopped") }
-        if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
+        if let why = ElementCheck.changed(mayMove ? Self.unmoved(expected, now) : expected, now) { return fail("stale_target", why) }
         guard let now else { return fail("stale_target", "element gone") }
         let center = ElementCheck.aim(expected, now).map { CGPoint(x: $0.x, y: $0.y) }
         if case .pointElement = cmd {
@@ -57,6 +58,13 @@ extension Executor {
         func atCenter() -> ExecOutcome {
             guard live() else { return fail("stopped") }
             guard let p = center else { return fail("no_frame_mapping") }
+            // The click goes to this app's own window at that point: not out of its window, not under another app's banner.
+            guard case .app(let owner) = ownerAt(p), owner == pid else { return fail("stale_target", "covered") }
+            // What is on top at the centre must be this element: a banner over a row takes no click.
+            let top = topFrame?(p) ?? AXNode.application(pid: pid).elementOrDeepest(at: p)?.frame
+            if let top, !CGRect(x: now.frame[0], y: now.frame[1], width: now.frame[2], height: now.frame[3]).insetBy(dx: -1, dy: -1).contains(top) {
+                return fail("stale_target", "covered")
+            }
             // A one-pixel mapping on the element's own point: no newer frame decides where it lands.
             let m = Mapping(shotW: 1, shotH: 1, display: DisplayGeometry(id: 0, x: p.x - 0.5, y: p.y - 0.5, widthPt: 1, heightPt: 1, scale: 1))
             return execute(.click(x: 0, y: 0, button: .left, count: 1), mapping: m)
@@ -82,6 +90,15 @@ extension Executor {
         default:
             return fail("bad_command: not an element command")
         }
+    }
+
+    /// The listed element with the origin it has now: a move alone is not a stale element (`aim` follows it), but only for a name
+    /// no other element of the table shares (`mayMove`): a reused row cell keeps its name and size and shows another item.
+    static func unmoved(_ then: ElementSnapshot, _ now: ElementSnapshot?) -> ElementSnapshot {
+        guard let now, then.frame.count == 4, now.frame.count == 4 else { return then }
+        var out = then
+        out.frame[0...1] = now.frame[0...1]
+        return out
     }
 
     /// `type #N`: focus the field (or click it), insert the text through AX,

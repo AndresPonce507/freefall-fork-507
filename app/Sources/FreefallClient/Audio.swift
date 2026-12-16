@@ -136,6 +136,8 @@ public final class MicStreamer {
     public var onLevel: ((Double) -> Void)?
     /// The engine could not carry on after the sound device changed.
     public var onFailure: ((Error) -> Void)?
+    /// The sound device changed while the microphone was closed: whoever owns the first-word readiness prepares it again.
+    public var onIdleChange: (() -> Void)?
     public private(set) var running = false
     private var tapped = false
     private var changes: NSObjectProtocol?
@@ -197,7 +199,7 @@ public final class MicStreamer {
     /// Headphones in or out: the engine stopped itself. Carry on with the new device, keeping the sound so far.
     private func deviceChanged() {
         removeTap()
-        guard running else { return }
+        guard running else { onIdleChange?(); return }
         installTap()
         do { try engine.start() } catch {
             running = false

@@ -45,32 +45,20 @@ struct CaptureCareTests {
         #expect(b.examine(now: 5.25) && !b.send(now: 5.25, changed: false))
     }
 
-    @Test func aChangeThatIsOnlyThePointerIsNotAChange() {
-        var gate = FrameGate()
-        let (w, h) = (1280, 800)
-        let blank = [UInt8](repeating: 80, count: FrameGate.cols * FrameGate.rows)
-        func drawn(at cell: Int) -> [UInt8] { var g = blank; g[cell] = 200; return g }
-        let atA = 20 * FrameGate.cols + 20, atB = 20 * FrameGate.cols + 30  // cells ~5 px wide
-        #expect(gate.feed(drawn(at: atA), width: w, height: h, pointer: CGPoint(x: 100, y: 100)) != nil)
-        #expect(gate.feed(drawn(at: atB), width: w, height: h, pointer: CGPoint(x: 150, y: 100)) == nil)
-        var typed = drawn(at: atB)
-        typed[100 * FrameGate.cols + 200] = 200
-        #expect(gate.feed(typed, width: w, height: h, pointer: CGPoint(x: 150, y: 100)) != nil)
-        var clicked = typed
-        clicked[21 * FrameGate.cols + 30] = 200  // next to a pointer that did not move
-        #expect(gate.feed(clicked, width: w, height: h, pointer: CGPoint(x: 150, y: 100)) != nil)
+    @Test func aMouseMoveChangesNothingBecauseThePictureLeavesThePointerOut() {
+        let capturer = ScreenCapturer(options: CaptureOptions(), clock: SessionClock(), onFrame: { _ in })
+        let area = DisplayGeometry(id: 0, x: 0, y: 0, widthPt: 1440, heightPt: 900, scale: 2)
+        #expect(!capturer.configuration(for: area).showsCursor)
     }
 
-    @Test func aClickResultNextToAPointerThatStoppedCounts() {
+    @Test func aClickResultCountsAsAChange() {
         var gate = FrameGate()
         let (w, h) = (1280, 800)
         let blank = [UInt8](repeating: 80, count: FrameGate.cols * FrameGate.rows)
-        func drawn(at cell: Int) -> [UInt8] { var g = blank; g[cell] = 200; return g }
-        _ = gate.feed(drawn(at: 20 * FrameGate.cols + 20), width: w, height: h, pointer: CGPoint(x: 100, y: 100))
-        let pointed = drawn(at: 80 * FrameGate.cols + 120)  // he points at a checkbox: only the pointer moved
-        #expect(gate.feed(pointed, width: w, height: h, pointer: CGPoint(x: 600, y: 400)) == nil)
-        var ticked = pointed
-        ticked[81 * FrameGate.cols + 123] = 10  // Freefall ticks it; the pointer has not moved since
-        #expect(gate.feed(ticked, width: w, height: h, pointer: CGPoint(x: 600, y: 400)) != nil)
+        _ = gate.feed(blank, width: w, height: h)
+        #expect(gate.feed(blank, width: w, height: h) == nil)
+        var ticked = blank
+        ticked[81 * FrameGate.cols + 123] = 10  // Freefall ticks a box
+        #expect(gate.feed(ticked, width: w, height: h) != nil)
     }
 }

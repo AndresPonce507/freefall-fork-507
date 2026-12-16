@@ -85,4 +85,11 @@ import Testing
         #expect(WebAccessibility.attribute(for: .chromium) == "AXEnhancedUserInterface")
         #expect(WebAccessibility.attribute(for: .native) == nil)
     }
+
+    @Test func aTabButtonIsListedAsATabAndKeepsThatForTheStaleCheck() {
+        let r = reading([.role: "AXRadioButton", .subrole: "AXTabButton", .title: "Roast Fish - YouTube", .position: point(10, 10), .size: size(100, 20)])
+        #expect(AXSearch.info(from: r, mapping: mapping)?.role == "AXTab")
+        #expect(ElementReader.snapshot(r, pid: 1)?.role == "AXTab")
+        #expect(AXSearch.info(from: reading([.role: "AXRadioButton", .title: "Small", .position: point(10, 10), .size: size(40, 20)]), mapping: mapping)?.role == "AXRadioButton")
+    }
 }

@@ -21,7 +21,15 @@ struct FrameMappings {
 /// to the main thread, where they are dropped if Freefall was turned off or the app left meanwhile.
 final class FrontContext {
     /// The engine's list of password apps (`session.created`); nil from an older engine, and then nothing is read.
-    var passwordApps: [String]?
+    /// The capture queue reads it too, so it sits behind a lock.
+    var passwordApps: [String]? {
+        get { lock.withLock { listed } }
+        set { lock.withLock { listed = newValue } }
+    }
+    private let lock = NSLock()
+    private var listed: [String]?
+    /// The system's own apps are on the engine's list because they may show a password; Claude still sees and uses them.
+    private static let system: Set<String> = ["uninstall", "installer", "systemsettings", "systempreferences", "settings", "ajustesdelsistema", "preferenciasdelsistema"]
     struct App: Equatable {
         var pid: pid_t
         var name: String
@@ -105,6 +113,7 @@ final class FrontContext {
     /// Where the words of the screen stand: `due` since it last moved (or never read), `waiting` for it to be quiet, `done` once read.
     private enum WordsState { case due, waiting, done }
     private var wordsState = WordsState.due
+    private var moving = MovingAreas()
     /// Longer than one frame gap at 4 fps, so a screen that changes every frame is never read.
     static let wordsQuiet = 0.4
     /// The biggest change, in frame pixels on a side, that is still only a caret blinking.
@@ -194,7 +203,7 @@ final class FrontContext {
         displaysDue = displaysDue || shownDisplay.map { $0 != f.display.id } == true
         shownDisplay = f.display.id
         let changed = f.changedRect?.isEmpty != true
-        if Self.moved(f) {  // the screen is still moving: words read for it would be old
+        if moving.moved(f) {  // the screen is still moving: words read for it would be old
             wordsToken += 1
             wordsState = .due
         }
@@ -204,12 +213,6 @@ final class FrontContext {
             return
         }
         queue(Pending(seq: f.seq, mapping: f.mapping, changed: changed))
-    }
-
-    /// A frame that changed by more than a caret blinking, or does not say where.
-    static func moved(_ f: CapturedFrame) -> Bool {
-        guard let boxes = f.changedRects ?? f.changedRect.map({ $0.isEmpty ? [] : [$0] }) else { return true }
-        return boxes.contains { $0.count != 4 || $0[2] > blink || $0[3] > blink }
     }
 
     /// An app came to the front: its menu goes out once, then its list.
@@ -252,6 +255,7 @@ final class FrontContext {
     private func drain() {
         guard !reading, let p = pending, shouldRead else { return }
         guard let now = resolve() else { return pending = nil }
+        guard !isPasswordStore(now) else { return nameOnly(now, p) }
         let tag = wholeScreen ? now : nil
         if let note = stillHolds(for: p, tag) {
             pending = nil
@@ -286,6 +290,12 @@ final class FrontContext {
     private func readAgainIfEmpty(_ p: Pending) {
         guard emptyReads > 0, emptyReads <= Self.retryLimit, pending == nil else { return }
         pending = Pending(seq: latest?.seq ?? p.seq, mapping: latest?.mapping ?? p.mapping, changed: true)
+    }
+
+    /// A password store is in front: only its name goes out, so the engine knows at once which app is in front and refuses its steps; no element is listed.
+    private func nameOnly(_ now: App, _ p: Pending) {
+        pending = nil
+        emit(EventType.axElements, AXElements(table: tables.add([]), frameSeq: p.seq, frame: [p.mapping.shotW, p.mapping.shotH], elements: [], app: now.name, bundle: now.bundle))
     }
 
     /// "The table you have still holds", for a frame that did not change.
@@ -349,6 +359,12 @@ final class FrontContext {
         return wholeScreen && currentApp()?.pid != e.snapshot.pid ? nil : e
     }
 
+    /// True when no other element of the current table has this one's role and name (a named, unique control may be pressed after it moved).
+    func isOnlyOne(_ e: ElementEntry<AXNode>, n: Int, table: String) -> Bool {
+        guard let last = lastTable, last.id == table, !e.snapshot.name.isEmpty else { return false }
+        return !last.entries.contains { $0.info.n != n && $0.snapshot.role == e.snapshot.role && $0.snapshot.name == e.snapshot.name }
+    }
+
     // MARK: words
 
     /// Words are read only while Freefall is on and shares the whole screen; Private mode always has a target app.
@@ -380,6 +396,14 @@ final class FrontContext {
 
     /// No words are read in a password app; an engine that did not say which they are does not stop the reading.
     private func isPasswordApp(_ app: App?) -> Bool { passwordApps.map { Selection.isPasswordApp(app?.name, $0) } ?? false }
+
+    /// A password store (not the system's own apps) is in front: no picture and no list of it goes out. Safe off the main thread.
+    func passwordAppInFront() -> Bool { isPasswordStore(systemFront()) }
+
+    private func isPasswordStore(_ app: App?) -> Bool {
+        guard let name = app?.name, let list = passwordApps else { return false }
+        return Selection.isPasswordApp(name, list.filter { !Self.system.contains($0) })
+    }
 
     /// The reader found `found` in `picture`: the table goes out again with them after the app's own elements,
     /// unless the list or the screen moved on meanwhile.

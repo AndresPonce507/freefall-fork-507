@@ -20,7 +20,8 @@ from pathlib import Path
 from websockets.asyncio.server import serve as ws_serve
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
-from . import outside
+from .. import issues
+from . import listen, outside
 from .dispatch import DryRunOnly
 from .session import Session
 
@@ -40,6 +41,32 @@ def socket_path(port):
     if info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise PermissionError("~/.freefall must be private (0700)")
     return directory / f"control-{port}.sock"
+
+
+async def _receive(s, msg):
+    try:
+        await s.receive(msg)
+    except DryRunOnly as exc:
+        await s.emit("error", code="dry_run_only", message=str(exc))
+    except (
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RecursionError,
+        OverflowError,
+        SyntaxError,
+        struct.error,
+        OSError,
+    ):
+        await s.emit("error", code="bad_event", message="Invalid event or busy session")
+    except ConnectionClosed:
+        raise
+    except Exception as exc:  # a bug in one event costs one sentence, not the session
+        if s.job and s.job != asyncio.current_task():
+            s.job.cancel()  # fail closed: a bug on a stop path must not leave a task acting
+        s.telemetry and s.telemetry.event("task_failed", **issues.crash(exc))
+        await s.emit("error", code="task", message=listen.explain(exc).words)
 
 
 class Hub:
@@ -64,26 +91,7 @@ class Hub:
             await s.create(first["data"])
             self.sessions.add(s)
             async for msg in ws:
-                try:
-                    await s.receive(msg)
-                except DryRunOnly as exc:
-                    await s.emit("error", code="dry_run_only", message=str(exc))
-                except (
-                    ValueError,
-                    TypeError,
-                    KeyError,
-                    AttributeError,
-                    RecursionError,
-                    OverflowError,
-                    SyntaxError,
-                    struct.error,
-                    OSError,
-                ):
-                    await s.emit(
-                        "error",
-                        code="bad_event",
-                        message="Invalid event or busy session",
-                    )
+                await _receive(s, msg)
         except (ValueError, TypeError, KeyError, IndexError, RecursionError, TimeoutError):
             await ws.close(1008, "invalid session.create or missing consent")
         except ConnectionClosed:

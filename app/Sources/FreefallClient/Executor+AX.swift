@@ -101,10 +101,16 @@ extension Executor {
         }
     }
 
+    /// Quotes, dashes and the ellipsis an editor swaps in as you type, as plain characters.
+    static let typographic = [("\u{2018}", "'"), ("\u{2019}", "'"), ("\u{201C}", "\""), ("\u{201D}", "\""),
+                              ("\u{2013}", "-"), ("\u{2014}", "-"), ("\u{2026}", "...")]
+
     static func normalizeAXText(_ s: String) -> String {
-        s.replacingOccurrences(of: "\r\n", with: "\n")
+        typographic.reduce(s) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
+            .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .replacingOccurrences(of: "\u{00A0}", with: " ")
+            .lowercased()
     }
 
     static func occurrenceCount(of needle: String, in haystack: String) -> Int {
@@ -175,7 +181,23 @@ extension Executor {
         guard let after = waitForAXInsert(text, before: before, field: field, requireCountIncrease: requireCountIncrease) else { return nil }
         var obs = field.summary()
         obs["value"] = after
+        obs["exact"] = Exact.yes.rawValue
         return ExecOutcome(ok: true, via: via, postedAt: t, observed: obs, planned: planned)
+    }
+
+    /// AX before events: a left click presses or focuses, `type` inserts, Return and Escape confirm and cancel.
+    func axFirst(_ cmd: Command, app: AXNode, planned: [OSEvent], cursor: CGPoint?) -> ExecOutcome? {
+        switch cmd {
+        case .click(_, _, let button, let count) where button == .left && count == 1:
+            guard let p = cursor, let hit = app.elementOrDeepest(at: p) else { return nil }
+            return axClick(hit, planned: planned, cursor: p)
+        case .type(let text):
+            return axType(text, app: app, planned: planned)
+        case .press(let keys) where keys.count == 1:
+            return axPress(keys[0], app: app, planned: planned)
+        default:
+            return nil
+        }
     }
 
     /// Return confirms and Escape cancels the focused element when it supports it.

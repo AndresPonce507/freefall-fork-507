@@ -83,7 +83,11 @@ extension Executor {
             && CaptureSource.offTarget([at], stack: scroll.stack(pid), pointer: (Double(saved.x), Double(saved.y))) == nil
         let down = ev.dy < 0, vertical = ev.dy != 0
         var pointerMayHaveMoved = false
-        defer { if pointerMayHaveMoved && aim != saved { scroll.warp(saved) } }  // the system stream may carry the pointer to the page: back it goes
+        openStop.arm()  // a Stop from now on ends the watch and the second way
+        defer {  // the system stream may carry the pointer to the page: back it goes, unless he has taken it since
+            let now = pointerLocation()
+            if pointerMayHaveMoved && aim != saved && hypot(now.x - Double(aim.x), now.y - Double(aim.y)) <= 2 { scroll.warp(saved) }
+        }
 
         let before = spot.look()
         var ways: [(via: String, run: () throws -> Bool)] = []
@@ -92,6 +96,7 @@ extension Executor {
         var last: String?, judged = ""
         let t = clock.now()
         for way in ways {
+            if openStop.isStopped { return ExecOutcome(ok: false, error: "stopped", via: last ?? "none", planned: planned, cursor: cursor) }
             do { guard try way.run() else { continue } } catch { return ExecOutcome(ok: false, error: "\(error)", via: way.via, planned: planned, cursor: cursor) }
             last = way.via
             let (j, ms) = watch(spot, before: before, down: vertical ? down : nil)
@@ -136,7 +141,7 @@ extension Executor {
             scroll.sleep(scroll.poll)
             n += 1
             j = Self.judge(before, spot.look(), page: spot.frame ?? .infinite, down: down)
-        } while j.verdict != .moved && n < polls && clock.now() - start < scroll.settle
+        } while j.verdict != .moved && n < polls && clock.now() - start < scroll.settle && !openStop.isStopped
         return (j, Int((max(Double(n) * scroll.poll, clock.now() - start) * 1000).rounded()))
     }
 

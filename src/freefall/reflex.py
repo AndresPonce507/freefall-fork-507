@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from . import instant, quick
+from . import article, instant, quick
 from .act.keys import parse_combo
 from .commands import element_name, parse_line, quote
 from .elements import ACTIONABLE, TEXT_ROLES, ElementTable
@@ -82,6 +82,7 @@ SEARCH_VERBS = r"(?:search|look\s+up|busca(?:r)?)(?:\s+for)?"
 _VERB_OBJECT = re.compile(rf"^(?:{PRESS_VERBS}|{NAV_VERBS})\s+(.+)$")
 _SEARCH_VERB = re.compile(rf"^{SEARCH_VERBS}\b")
 _SEARCH_QUERY = re.compile(rf"^{SEARCH_VERBS}\s+(?!for$)(.+)$")
+_A_LITTLE = re.compile(r"\ba (?:little|tiny|wee)(?: bit)?$|\ba bit$")  # a scroll that "more" may follow
 _SEARCH_PRONOUN = re.compile(rf"\b(?:and\s+(?:{PRESS_VERBS}|{NAV_VERBS}|{SEARCH_VERBS})|then|it|them|this|that)\b")
 _NEEDS_THOUGHT = re.compile(r"\b(?:and then|then|so that|which|if|because|but)\b|[;:?]")
 _CLAUSE_BREAK = re.compile(r"\s*(?:;|,?\s*\b(?:and\s+)?then\b)\s*", re.IGNORECASE)
@@ -92,12 +93,15 @@ _SETTINGS_ASK = re.compile(r"(?:open|show|go to|abre|muestra|ve a|ir a)(?: (?:th
 _PLAIN_QUERY = re.compile(r"\w+(?:[ '\-]\w+)*")  # words only: no address, no scheme
 _NO_KINDS: frozenset[str] = frozenset()
 _ROLE_KINDS = {"AXTab": frozenset({"tab"})}
+_TITLE_END = re.compile(r"\s+[-|–—]\s+")  # a page title ends in its site: "Inbox (3) - Gmail"
+_COUNT = re.compile(r"^\(\d+\)\s*")
+PAGE_MENUS = frozenset({"history", "historial", "bookmarks", "marcadores", "open recent", "abrir recientes"})  # lists of pages, not commands
 
 
 @dataclass(frozen=True)
 class Reflex:
     lines: tuple[str, ...]  # today's command grammar, e.g. ("press #12",) or ("press cmd+n",)
-    kind: str  # "element" | "menu" | "instant"
+    kind: str  # "element" | "menu" | "instant" | "read"
     early: bool  # harmless: may run while he is still talking
     why: str = ""  # an instant command that cannot run here, in plain words (then no lines)
 
@@ -127,16 +131,20 @@ def find(text: str, *, table: ElementTable | None = None, menu: Sequence[dict] =
          app: str | None = None) -> Reflex | None:
     """The one command the request names: an instant one when the frame `size` is given, else a control on this screen."""
     words = instant.without_fillers(_norm(text))
+    if tab := _open_tab(words, table):
+        return tab
     if size is not None:
         if own := _own_settings(words, table, menu, app):
             return own
         if intent := instant.match(text, last_scroll=last_scroll, now=now, app=app, menu=menu, listed=quick.names(table)):
             try:
-                return Reflex(tuple(instant.plan(intent, *size, pointer)), "instant", True)
+                return Reflex(tuple(instant.plan(intent, *size, pointer)), "instant", not _more_may_follow(words, text, last_scroll, now))
             except instant.InstantError as exc:
                 return Reflex((), "instant", False, str(exc))
     if _NEEDS_THOUGHT.search(text.lower()):
         return None
+    if _in_browser(app) and article.asked(words) and (said := article.lines(table)):
+        return Reflex(said, "read", False)  # the Mac voice reads the paragraphs on screen
     if words in FOCUS_SEARCH_WORDS:
         return _search_field(table, None)
     if _SEARCH_VERB.match(words):
@@ -144,6 +152,33 @@ def find(text: str, *, table: ElementTable | None = None, menu: Sequence[dict] =
         query = _search_query(words) and raw and _without_place(raw.group(1), app)
         return _search_field(table, query, app, menu) if query else None
     return _press(table, menu, words)
+
+
+def _more_may_follow(words: str, text: str, last_scroll: tuple | None, now: float | None) -> bool:
+    """"Scroll down a little" may be "...a little more": it waits for the final text (a step run early is one too many)."""
+    return bool(_A_LITTLE.search(words) and instant.match(f"{text} more", last_scroll=last_scroll, now=now))
+
+
+_NEW_OR_APP = re.compile(r"(?:open|launch|start|abre|abrir)\b|.*\b(?:new|nueva)\b", re.IGNORECASE)  # "open slack" is the app, "open a new tab" a new one
+_NAMED_TAB = re.compile(r"^(?!.*\b(?:new|nueva)\b).*\b(?:tab|pesta[ñn]a)\b", re.IGNORECASE)
+
+
+def _open_tab(words: str, table: ElementTable | None) -> Reflex | None:
+    """"go to gmail", "click on the youtube tab": the one open tab with that name or that site is pressed, and no new one opens."""
+    if table is None or not (match := _VERB_OBJECT.match(words)):
+        return None
+    said = _phrase(match.group(1))
+    if said.kinds - {"tab"} or len(said.words) > MAX_TARGET_WORDS or _NEW_OR_APP.match(words) and not _NAMED_TAB.search(words):
+        return None
+    hits = [n for n, el in table.elements.items() if el.get("role") == "AXTab" and el.get("enabled") is not False
+            and _tab_called(said.words, element_name(el))]
+    return Reflex((f"press #{hits[0]}",), "element", True) if len(hits) == 1 else None
+
+
+def _tab_called(words: tuple[str, ...], title: str) -> bool:
+    """He said the tab's site (the end of its title) in full, or its whole title well enough."""
+    site = _COUNT.sub("", _TITLE_END.split(title.strip())[-1])
+    return _phrase(site).words == words or _match_score(words, _phrase(title).words) >= MIN_SCORE
 
 
 def _own_settings(words: str, table: ElementTable | None, menu: Sequence[dict], app: str | None) -> Reflex | None:
@@ -208,12 +243,16 @@ def _search_field(table: ElementTable | None, query: str | None, app: str | None
     return Reflex((line, *_submit(line, query, table, app, menu)), "element", early=False)
 
 
+def _in_browser(app: str | None) -> bool:
+    return re.sub(r"[^a-z0-9]", "", (app or "").lower()) in BROWSERS
+
+
 def _submit(line: str, query: str, table: ElementTable | None, app: str | None, menu: Sequence[dict]) -> tuple[str, ...]:
     """Return after a query typed in a browser's bar, so it runs; never for an address, and only when the guard lets Return run without asking.
 
     Other apps filter as he types, and a Return there would open the top hit.
     """
-    if re.sub(r"[^a-z0-9]", "", (app or "").lower()) not in BROWSERS or not _PLAIN_QUERY.fullmatch(query):
+    if not _in_browser(app) or not _PLAIN_QUERY.fullmatch(query):
         return ()
     typed, enter = parse_line(line, elements=table), parse_line("press return")
     return ("press return",) if offline_verdict(enter, app=app, table=table, after=typed, menu=menu).action == "allow" else ()
@@ -283,7 +322,7 @@ def _menu_option(item: dict) -> _Option:
     path, keys = item.get("path"), item.get("keys")
     name = str(path[-1]) if isinstance(path, list) and path else ""
     combo = parse_combo(keys) if isinstance(keys, str) else None
-    lines = (f"press {'+'.join(combo)}",) if combo and not judge_name(name) else None
+    lines = (f"press {'+'.join(combo)}",) if combo and not judge_name(name) else _menu_path_line(path) if not keys else None
     return _Option(
         kind="menu",
         role=MENU_ROLE,
@@ -294,6 +333,15 @@ def _menu_option(item: dict) -> _Option:
         lines=lines,
         early=False,
     )
+
+
+def _menu_path_line(path: object) -> tuple[str, ...] | None:
+    """`menu "File > Export as PDF…"` for an item with no shortcut; the guard still judges every title on the path."""
+    if not (isinstance(path, list) and len(path) > 1 and all(isinstance(t, str) and t.isprintable() and ">" not in t for t in path)):
+        return None
+    if _norm(path[0]) in PAGE_MENUS or any(judge_name(t) for t in path):
+        return None
+    return (f"menu {quote(' > '.join(path))}",)
 
 
 def _pick(options: list[_Option], phrases: list[_Phrase], aliases: frozenset[tuple[str, ...]], roles: set[str],

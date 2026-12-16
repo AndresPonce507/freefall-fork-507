@@ -4,11 +4,12 @@ import json
 import time
 
 from test_issues import listed, tele
-from test_named_steps import el, make, tbl
+from test_named_steps import H, W, el, make, tbl
 
 from freefall.brain import settle
 from freefall.elements import parse_table
 from freefall.providers.fake import FakeProvider
+from freefall.types import Frame
 
 
 class Timed(FakeProvider):
@@ -95,3 +96,30 @@ def test_an_empty_list_says_why(tmp_path, capsys):
     t.event("turn", turn=1, context="Task: Open it\nFront app: Safari", elements=0, nothing="windows=2 roots=1 read=14")
     [p] = listed(capsys)
     assert p["kind"] == "nothing_listed" and "no elements were listed in Safari (windows=2 roots=1 read=14)" in json.dumps(p["why"])
+
+
+def test_a_list_that_falls_to_a_few_after_a_press_waits_for_the_page_to_fill():
+    # Recorded: 105 elements, a press, then 11 (the next page loading), then 114 three seconds later.
+    def page(n, table, seq):
+        return tbl(*[el(i, f"Link {i}", y=2 * i) for i in range(1, n + 1)], table=table, seq=seq)
+
+    async def ask(before, during, press, paints=True):
+        provider = Timed([f'press "Link {press}"\n', "done\n"])
+        brain, sink, store = make(None, page(before, "t1", 1), provider=provider)
+        sink.on_first = lambda: store.put(page(during, "t2", 2))
+        loop = asyncio.get_running_loop()
+        for i in range(1, 10 if paints else 0):  # a loading page keeps painting; a dialog is drawn once
+            loop.call_later(0.05 * i, brain.ring.push, Frame(b"j", W, H, 10.0 + i))
+        loop.call_later(0.5, store.put, page(60, "t3", 3))
+        await brain.run("click it")
+        return provider
+
+    async def go():
+        provider = await ask(105, 11, 22)
+        assert provider.at[1] - provider.at[0] >= 0.5 and "Link 60" in provider.calls[1]["messages"][1].content
+        provider = await ask(12, 4, 3)  # a short page that was short before is not a page loading
+        assert provider.at[1] - provider.at[0] < 0.4
+        provider = await ask(100, 12, 22, paints=False)  # a dialog opens over a big page: it is still, so Claude is asked at once
+        assert provider.at[1] - provider.at[0] < 0.4
+
+    asyncio.run(go())

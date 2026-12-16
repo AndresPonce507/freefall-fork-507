@@ -12,6 +12,8 @@ from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..issues_clean import scrub
 from ..safety.gate import SafetyGate
+from ..safety.words import AUTO, words_of
+from .outside import by_other
 
 
 def target(cmd, frame):
@@ -92,6 +94,7 @@ def stale(cmd, frame, latest, later=None):
 ASK_S = 60  # a waiting question
 AUTO_S = 4  # a countdown he can stop
 AUTO_SLACK_S = 6  # the app gives up after 9 s in all (BuddyModel.runCountdown); this wait must outlast it
+ASKED = AUTO | {"reply", "respond", "responder", "responde"}  # what a request of his says when it asks for a send or a delete
 NO_ANSWER = "I didn't do it, because you didn't answer."
 NOT_SHOWN = "I didn't do it, because the countdown never finished on your screen."
 
@@ -107,12 +110,7 @@ class WireGate(SafetyGate):
             confirm=self.ask,
             threshold=cfg.risk_threshold,
             timeout_s=cfg.risk_timeout_s,
-            # risk_check = "off" only applies to dry runs. In background and
-            # drive mode, sends, deletes, purchases, payments and credentials
-            # are always risk-checked, whatever the config file says; they ask
-            # first unless the user turned confirmations off in the app.
-            mode=cfg.risk_check if not live else "mutating",
-            confirmations=getattr(session, "confirmations", True),
+            mode=cfg.risk_check,
         )
 
         self.held = session.held
@@ -120,7 +118,7 @@ class WireGate(SafetyGate):
     async def ask(self, cmd, verdict):
         s = self.s
         key = uuid.uuid4().hex
-        auto = verdict.auto
+        auto = verdict.auto and self.asked_for()
         await s.label("Waiting for you")
         approved = await s.request(
             key,
@@ -140,6 +138,12 @@ class WireGate(SafetyGate):
         await s.label("Working")
         return approved is True
 
+    def asked_for(self):
+        """A countdown is only for a send or delete his own words name; a page's Send, or a task another program started, waits for his Yes."""
+        s = self.s
+        task = s.tasks.get(s.current)
+        return task is not None and s.current not in by_other.get(s, ()) and bool(words_of([task.title]) & ASKED)
+
     def tell(self, kind, cmd, reason):
         """One event for the list of what failed (issues.py); it never changes what the request does."""
         named = cmd.args.get("named")
@@ -152,7 +156,6 @@ class WireGate(SafetyGate):
                       typing=typed is not None)
 
     async def finalize(self, cmd, v):
-        v = self.ordered_verdict(cmd, v)
         s = self.s
         await s.emit(
             "computer.safety.finished",
@@ -189,8 +192,8 @@ def looked(cmd, seen: dict) -> dict[str, str]:
 
 
 def field_of(cmd, seen: dict) -> dict[str, str] | None:
-    """The field a `type` went into, as the client saw it: its names, never what was typed."""
-    return {k: str(seen[k])[:80] for k in ("role", "title", "label", "id") if k in seen} if cmd.verb == "type" else None
+    """The field a `type` went into, as the client saw it: its names and whether it then held the text (yes, no, unknown), never the text."""
+    return {k: str(seen[k])[:80] for k in ("role", "title", "label", "id", "exact") if k in seen} if cmd.verb in ("type", "el_type") else None
 
 
 def scripted(spec: str | None) -> bool:
@@ -377,7 +380,7 @@ class SessionBrain(Brain):
             await self._dispatch(
                 cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame
             )
-            if self.interrupted.is_set() or self.timings[-1].extra["verdict"] == "deny":
+            if self.interrupted.is_set() or any(t.extra.get("verdict") == "deny" for t in self.timings[-1:]):
                 break
         for t in self.timings[had:]:  # a run with no model has no run_done to write them: the problem list judges these steps
             self._log("timing", **t.to_dict())

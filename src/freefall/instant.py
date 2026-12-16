@@ -42,8 +42,7 @@ from .textfold import fold
 
 REPEAT_WINDOW_S = 15.0
 NOTCH_PX = 240  # one scroll notch: 6 lines of 40 px in screenshot space, about a fifth of a browser page (5 lines moved 122 points, measured)
-DEFAULT_NOTCHES = 4  # about two thirds of a page
-MAX_NOTCHES = 30
+DEFAULT_NOTCHES, MAX_NOTCHES = 4, 30  # four are about two thirds of a page
 MAX_OPEN_CHARS = 60
 
 # Words that make a phrase a task for the model rather than an instant command.
@@ -55,6 +54,19 @@ _LINE_BREAK = re.compile(r"\bnew\s*(?:line|paragraph)\b", re.I)
 _NOISE = re.compile(r"\b(?:um+|uh+|er+|erm|hmm+|eh|type|press|click|enter|return)\b|\beste\s*$", re.I)  # words that are not text; "este" only as the last one
 _HESITATION = re.compile(r"^(?:(?:um+|uh+|er+|erm|hmm+|eh)[,\s]+)+", re.I)  # "um" right after the verb: not his words
 _NOT_TEXT = re.compile(r"(?:me|us|him|her|them|it|something|anything|up|down|out|back|code|tests?|docs?|documentation|you|your|his|their|our|here|there|soon|again)\b", re.I)  # "write me a poem": a task, not text
+_TYPED_TASKY = re.compile(r"\b(?:and|then|so\s+that|which|if)\b|[;:]|\b(?:in|into|on|onto|inside)\s+(?:the|this|my)\s+(?:box|field|chat|bar|search)\b", re.I)  # typed text: a clause, a step after it, or a place
+# "write hello to Ana", "write to mom that ...", "write Ana a message": for a person, so it is no text to type here
+_TO_SOMEBODY = re.compile(r"^(?i:to|a|para)\s|\b(?i:to|for|a|para)\s+(?:(?i:my|mi)\s+)?(?:[^\W\d_a-z]\w+(?:\s+[^\W\d_a-z]\w+)?|(?i:mom|mum|dad|mam[aá]|pap[aá]|boss|jef[ea]|wife|husband|espos[oa]))\s*[.!]?$"
+                           r"|\b(?i:an?|un|una)\s+(?:\w+\s+)?(?i:message|e-?mail|reply|note|text|mensaje|correo|respuesta|nota)\b")
+_CANCEL = re.compile(r"(?:\b(?:scratch|strike)\s+that|\bborra\s+eso|(?:^|,)\s*(?:never\s+mind|forget\s+it|olv[ií]dalo))\W*$", re.I)  # "hello scratch that": he takes it back
+_MARK = re.compile(r"[,\s]*\b(?:no,?\s+wait|no,?\s+i\s+meant?|correction|scratch\s+that|no,?\s+digo|quise\s+decir|no,?\s+perd[oó]n)\b[,\s]*", re.I)  # a fix he says mid-dictation
+_WEAK = re.compile(r"\b(?:sorry|actually|oops|perd[oó]n|o\s+sea|wait)\b|\S\s+no\b", re.I)  # words that may mean a fix: only Claude can tell
+_KINDS = {  # words a one-word fix may swap: a weekday, a month, a number, a time (accents folded)
+    "day": re.compile(r"(?:mon|tues|wednes|thurs|fri|satur|sun)day|lunes|martes|miercoles|jueves|viernes|sabado|domingo"),
+    "month": re.compile(r"january|february|march|april|june|july|august|september|october|november|december|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre"),
+    "number": re.compile(r"\d+"),
+    "time": re.compile(r"\d{1,2}(?::\d\d)?(?:am|pm)|\d{1,2}:\d\d"),
+}
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
 _GO = re.compile(r"^(?:go|navigate)\s+to\s+(.+)$", re.I)
 # A web address he names: labels and a known ending; "dot" between words is ".". A browser by its spoken name.
@@ -173,7 +185,39 @@ class _Said:
     listed: frozenset = frozenset()  # words of the controls listed on screen: a page's own Play button wins over the media key
 
 
-def _typed(rest: str, write: bool = False) -> Intent | None:
+def _repair(body: str) -> str | None:
+    """What he meant after one fix he said mid-dictation ("see you Friday no wait Saturday" -> "see you Saturday"); None: only Claude can tell."""
+    marks = list(_MARK.finditer(body))
+    if len(marks) > 1:
+        return None
+    if not marks:
+        return None if _WEAK.search(body) else body
+    m = marks[0]
+    before, after = body[: m.start()], body[m.end() :]
+    if _WEAK.search(before + " " + after):
+        return None
+    b, a = before.split(), after.split()
+    if not b:  # nothing to fix: typed as said
+        return body
+    if not a or _NOT_TEXT.match(after.lstrip()):  # "no I meant it" is emphasis, not a fix
+        return None
+    if (i := next((k for k in range(len(b) - 1, -1, -1) if _key(b[k]) == _key(a[0])), None)) is not None:
+        return " ".join(b[:i] + a)  # his fix starts again from the last time he said its first word
+    if len(a) == 1 and (kind := _kind(a[0])) and kind == _kind(b[-1]):
+        return " ".join(b[:-1] + a)  # a one-word fix replaces the last word, only a day for a day, a number for a number
+    return None
+
+
+def _key(word: str) -> str:
+    return fold(word).lower().strip(".,;:!?\"'")
+
+
+def _kind(word: str) -> str | None:
+    w = _key(word)
+    return next((k for k, r in _KINDS.items() if r.fullmatch(w)), None)
+
+
+def _typed(rest: str) -> Intent | None:
     q = _quoted(rest)
     if q is not None:
         body = q
@@ -181,7 +225,10 @@ def _typed(rest: str, write: bool = False) -> Intent | None:
         # Unquoted: literal text only when it does not read like a task
         # ("type a reply to Anna" goes to the model; quote it to type it).
         body = _HESITATION.sub("", rest)
-        if _ARTICLE.match(body) or (write and _NOT_TEXT.match(body)) or _TASKY.search(body) or _LINE_BREAK.search(body) or _NOISE.search(body):
+        if _CANCEL.search(body):
+            return Intent("type", text="")
+        body = _repair(body)
+        if body is None or not body or _ARTICLE.match(body) or _NOT_TEXT.match(body) or _TYPED_TASKY.search(body) or _TO_SOMEBODY.search(body) or _LINE_BREAK.search(body) or _NOISE.search(body):
             return None
         body = _SPOKEN_MARK.sub(lambda m: _MARKS[m[1].lower()], body)
     if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
@@ -307,7 +354,7 @@ def _one(s: str, last_scroll, now, app, menu, listed=frozenset()) -> Intent | No
     verb, _, rest = s.partition(" ")
     verb, rest = verb.lower().rstrip(",."), rest.strip()
     if verb in ("type", "write") and rest:
-        return _typed(rest, verb == "write")
+        return _typed(rest)
     s = s.strip("\u00bf\u00a1 ").rstrip(" ?,.!")
     a = _Said(s, fold(s).lower(), verb, rest.rstrip(" ?,.!"), last_scroll, now, app, menu, listed)
     return next((i for f in _ONE if (i := f(a))), None)
@@ -373,7 +420,7 @@ def _again(low: str, last_scroll, now) -> Intent | None:
     dx, dy = last
     if sign := _SIGN.get((m[1] or "").lower()):
         dx, dy = 0, sign * abs(dy or dx)
-    scale = next(k for g, k in zip(m.groups()[1:], _SCALES) if g)
+    scale = min(1.0, NOTCH_PX / max(abs(dx), abs(dy))) if m[3] else next(k for g, k in zip(m.groups()[1:], _SCALES) if g)  # "a little more": the same small step, one notch at most
     return Intent("repeat", dx=dx, dy=dy, scale=scale)
 
 
@@ -407,7 +454,7 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     if k == "press":
         return ["press " + "+".join(intent.keys)]
     if k == "type":
-        return ["type " + quote(intent.text)]
+        return ["type " + quote(intent.text)] if intent.text else []
     if k == "open":
         return ["open " + quote(t) for t in (intent.text, intent.then) if t]
     if k == "click":

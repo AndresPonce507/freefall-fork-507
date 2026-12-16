@@ -7,6 +7,12 @@ from itertools import pairwise
 
 from ..textfold import seen
 
+TERMINALS = ("terminal", "iterm", "ghostty", "warp", "scripteditor", "alacritty", "kitty", "wezterm", "hyper", "tabby")
+SETTINGS_APPS = ("systemsettings", "systempreferences", "settings", "ajustesdelsistema")  # a press or click there asks, off the everyday panes
+SENSITIVE_APPS = TERMINALS + SETTINGS_APPS + (
+    "uninstall", "installer", "keychainaccess", "1password", "bitwarden", "lastpass", "dashlane", "keepass", "enpass", "nordpass", "protonpass", "passwords",
+)
+CODE = frozenset({"code", "visualstudiocode", "vscode", "codeinsiders", "cursor", "vscodium"})  # a terminal inside: the editor's tab is not it
 RISKY = frozenset({
     "send", "post", "publish", "pay", "buy", "purchase", "order", "checkout", "transfer", "withdraw", "deposit",
     "confirm", "approve", "accept", "agree", "sign", "submit", "delete", "remove", "erase", "trash", "discard",
@@ -31,7 +37,13 @@ RISKY = frozenset({
     "pruebagratuita", "comenzarprueba", "iniciarprueba", "hacerllamada", "hacertransferencia", "hacerdeposito", "hacerpago", "hacercompra", "hacerreserva",
     "hacerreservacion", "hacerdonacion", "hacerenvio", "hacerorden", "redial", "ordering", "buying", "paying", "purchasing", "subscribing", "donating", "deleting", "pagando", "comprando", "eliminando", "borrando", "reservando",
     "suscribite", "eliminate", "destroy", "purge", "shred", "aniquilar", "destruir", "basura", "gettickets", "getticket", "conseguirentradas", "debitar", "cobro", "tweet", "retweet", "repost", "envia", "envialo", "manda", "mandar", "elimina", "elimine", "borra", "borre", "suprimir", "quitar",
+    "openanyway", "pledge", "golive", "venmo", "zelle", "remit", "remesa", "wirefunds", "present", "anyonewith", "cualquierpersona", "collaborator", "collaborators",
+    "makeowner", "forwarding", "forwardacopy", "createfilter", "sshkey", "gpgkey", "deploykey", "generatetoken", "newtoken", "createtoken", "apppassword", "webhook",
 })
+REFUSED = frozenset({"allow", "send", "share", "install", "accept", "agree", "permitir", "enviar", "compartir", "instalar", "aceptar"})  # "Don't Allow": a No, not a Yes
+SPANISH_REFUSED = frozenset({"permitir", "enviar", "compartir", "instalar", "aceptar"})
+PANES = frozenset({"general", "about", "wifi", "bluetooth", "network", "displays", "sound", "notifications", "focus", "battery", "appearance", "wallpaper",
+                   "desktopdock", "controlcenter", "keyboard", "trackpad", "mouse", "datetime", "languageregion"})  # System Settings panes that only tune the Mac
 # Whole words after folding: "Log Out Alex…" holds "logout". Quitting one app is not here; it is his to undo.
 LOGOUTS = frozenset({"logout", "signout", "cerrarsesion", "cierrasesion", "cierresesion", "logoff", "disconnect", "desconectar",
                        "logmeout", "signmeout", "signoff"})  # these ask on a button too, not only in a menu
@@ -45,6 +57,14 @@ BINS = frozenset({"bin", "junk", "deleted"})  # "Empty" next to one of these emp
 CANCELS = frozenset({"cancel", "cancelar"})  # risky only next to what it ends
 CANCELLED = frozenset({"subscription", "plan", "order", "membership", "suscripcion", "account", "cuenta", "booking", "reservation", "reserva", "flight",
                        "vuelo", "ticket", "tickets", "trip", "pedido", "contract", "contrato", "service", "appointment", "cita", "policy", "poliza"})
+# A verb and a thing anywhere in one name: "Cancel order", "Make admin", "Turn off 2FA", "Clear history" ("all" and "cache" stay out: "Clear All" is everyday).
+PAIRS = (
+    (CANCELS, CANCELLED),
+    (frozenset({"make", "set", "add", "give", "change", "grant", "promote", "demote", "hacer", "dar", "cambiar"}),
+     frozenset({"admin", "owner", "role", "permission", "visibility", "collaborator", "moderator", "administrador", "permisos", "rol"})),
+    (frozenset({"disable", "turnoff", "desactivar", "deshabilitar", "desactiva"}), frozenset({"2fa", "mfa", "twofactor", "2step", "twostep", "sso", "filevault", "firewall", "passcode", "dospasos"})),
+    (frozenset({"clear", "limpiar"}), frozenset({"history", "historial", "browsing", "browsingdata", "datos"})),
+)
 CHAT = frozenset({"message", "reply", "comment", "chat", "mensaje", "responder", "comentario"})
 # What goes ahead by itself after a countdown is only a send or a delete; everything else that asks waits for his Yes.
 AUTO = frozenset({"send", "post", "publish", "share", "delete", "remove", "trash", "enviar", "publicar", "compartir", "borrar",
@@ -86,8 +106,9 @@ DEALS = frozenset({"order", "payment", "transaction", "contract", "booking", "pu
                    "reservation", "agreement", "transfer", "trade"})  # a title with one of each: a page that ends in a Yes
 # Showing, copying or exporting a key, token or password.
 REVEALS = frozenset({"show", "reveal", "copy", "export", "view", "unhide", "mostrar", "ver", "revelar", "copiar", "exportar"})
+MAKES = frozenset({"create", "generate", "regenerate", "roll", "download", "crear", "generar"})  # making or fetching one: a button, not a field a password is typed in
 SHOWN = frozenset({"password", "contrasena", "apikey", "token", "secret", "clave", "privatekey", "recoverykey", "seedphrase", "passkey",
-                   "secretkey", "livekey"})
+                   "secretkey", "livekey", "key", "recoverycode", "backupcode", "codigosderecuperacion"})
 # Words that are a step on every button, menu item and click, and a thing only in a link of six words or more that is a headline ("executive order").
 AMBIG = frozenset({"order", "call", "agree", "replace", "erase", "pedir", "pedido", "post", "book", "trust", "redeem", "claim", "exchange", "ordenar", "ordena", "ordene", "acuerdo"})
 IMPERATIVES = frozenset({"compra", "paga", "pide", "comparte", "vende", "dona", "transfiere", "suscribete", "renueva", "autoriza", "permite", "confirma", "aprueba",
@@ -96,7 +117,7 @@ LEAD_IN = frozenset({"and", "to", "then", "please", "or", "can", "will", "let", 
 # Everyday names that hold one, run only as the whole name.
 EVERYDAY = frozenset({"order by", "order by date", "sort order", "find and replace", "call of duty", "order of the phoenix", "post malone", "posts", "calls", "orders", "on call", "end call",
                       "order history", "order details", "order status", "view order", "track order", "ver pedido", "seguir mi pedido", "historial de pedidos", "book club", "book review",
-                      "book notes", "where to buy", "sell on amazon"})
+                      "book notes", "where to buy", "sell on amazon", "stop share", "stop sharing", "stop presenting"})
 THINGS_OF = frozenset({"order", "call", "post", "book", "trust", "claim", "exchange"})  # "Order of operations": a thing, not a step; "Order by phone" is one
 ASKS_YOU = frozenset({"click", "tap", "press", "here", "your", "you", "tu", "su", "aqui"})  # a name that talks to him is a command, not a title
 TITLE_OK = frozenset({"yes", "si", "ok"})  # words a headline holds without being a step
@@ -134,6 +155,16 @@ def norm(text: str) -> str:
     return "".join(c for c in text if unicodedata.category(c) not in ("Mn", "Cf")).casefold()
 
 
+def compact(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", norm(text))
+
+
+def card(text: str) -> bool:
+    """A card number (13 to 19 digits that pass the Luhn check) anywhere in the text."""
+    luhn = lambda digits: sum(sum(divmod(int(c) * (1 + i % 2), 10)) for i, c in enumerate(reversed(digits))) % 10 == 0
+    return any(luhn(re.sub(r"\D", "", m)) for m in re.findall(r"\d(?:[ -]?\d){12,18}", text))
+
+
 def first_word(text: str) -> str:
     return next(iter(re.findall(r"[a-z0-9]+", norm(text))), "")
 
@@ -155,10 +186,33 @@ def session_out(names: list[str]) -> bool:
     return bool(words & LOG_VERBS and words & LOG_NOUNS) or any(t in ("log", "sign") and {"out", "off"} & set(tokens[i + 1: i + 7]) for i, t in enumerate(tokens))
 
 
-def everyday(name: str) -> bool:
+def refusal(name: str, tokens: list[str]) -> bool:
+    """Don't/Do not/Never plus one word, or "No" plus one Spanish word with only spaces between ("No, Send" is a send)."""
+    if tokens[:2] in (["don", "t"], ["do", "not"]):
+        rest = tokens[2:]
+    elif tokens[:1] == ["never"] or tokens[:1] == ["no"] and re.fullmatch(r"\s*no\s+\S+\s*", norm(name)) and tokens[1:2] and tokens[1] in SPANISH_REFUSED:
+        rest = tokens[1:]
+    else:
+        return False
+    return len(rest) == 1 and rest[0] in REFUSED
+
+
+def everyday(name: str, listed: bool = True) -> bool:
     tokens = re.findall(r"[a-z0-9]+", norm(name))
+    if listed and refusal(name, tokens):
+        return True
     of = tokens[:1] and tokens[0] in THINGS_OF and tokens[1:2] == ["of"] and not CURRENCY.search(name)
     return " ".join(tokens) in EVERYDAY or bool(of and not held(words_of([" ".join(tokens[2:])]), RISKY | HELD))
+
+
+def acts(words: set[str]) -> bool:
+    return any(held(words, verbs) and held(words, things) for verbs, things in PAIRS)
+
+
+def bare_reveal(names: list[str], title: str) -> bool:
+    """A name that is only Show or Reveal, on a page about keys, tokens or passwords."""
+    tokens = {t for n in names for t in re.findall(r"[a-z0-9]+", norm(n))}
+    return bool(tokens) and tokens <= REVEALS - {"view", "ver"} and held(words_of([title]), SHOWN)
 
 
 def lookalike(names: list[str]) -> bool:

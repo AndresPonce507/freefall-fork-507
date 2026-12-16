@@ -92,8 +92,7 @@ struct HistoryView: View {
                 }
                 HStack(spacing: 8) {
                     Button("Replay in Dry-run") {
-                        state.mode = .dryRun
-                        state.ask(t.title)
+                        state.replayDryRun(t.title)
                     }.buttonStyle(SecondaryButton())
                     Button("Copy log") {
                         let log = t.steps.map { "\($0.line)\t\(String(format: "%.2f s", $0.totalMs / 1000))" }.joined(separator: "\n")
@@ -194,5 +193,18 @@ struct Hatch: View {
                 x += 4
             }
         }
+    }
+}
+
+extension AppState {
+    /// Run a past request again as a dry run. Like the first-run dry run, it ends with that one task and the mode he picked comes back.
+    func replayDryRun(_ title: String) {
+        demo = .running
+        demoInstant = false
+        demoSaid = ""
+        demoTaskID = nil
+        forcedMode = .dryRun
+        pendingText = [title]
+        connect()
     }
 }

@@ -13,13 +13,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..providers.base import Frame, Message, Provider, ToolSpec
-from ..safety.offline import SENSITIVE_APPS, TERMINALS, _compact
+from ..safety.vaults import PASSWORD_APPS, password_app
 
 MAX_CHARS = 4000
 KINDS = ("selected", "clipboard")
 REFUSAL = "I don't read that one, it may hold a password."
-# The guard's list without the terminals, and the Spanish names of the Mac's own (compact, no accents). The Mac gets it too.
-PASSWORD_APPS = (*(a for a in SENSITIVE_APPS if a not in TERMINALS), "contrasenas", "ajustesdelsistema", "preferenciasdelsistema", "llavero")
 LABELS = {"selected": "Selected text", "clipboard": "Clipboard text"}
 FIRST_TURN = re.compile(r"^Turn 1 of \d+\.", re.MULTILINE)
 SEPARATORS = re.compile("[\u0080-\u009f  ]")  # line breaks to a reader that json leaves as they are
@@ -35,7 +33,7 @@ class Piece:
 def take(data: dict[str, Any], app: str | None) -> tuple[Piece, ...]:
     """The pieces an event asks for, in order; empty for a request that did not ask. `app` is the front app."""
     flags = {name: _kinds(data.get(name)) for name in ("cut", "withheld")}
-    private = app is not None and any(p in _compact(app) for p in PASSWORD_APPS)
+    private = password_app(app, PASSWORD_APPS)  # the same list goes to the Mac in session.created
     pieces = []
     for kind in KINDS:
         text = data.get(kind)

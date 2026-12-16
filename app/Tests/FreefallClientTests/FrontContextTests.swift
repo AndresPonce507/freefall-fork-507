@@ -34,10 +34,10 @@ import Testing
                      ref: AXNode.application(pid: pid))
     }
 
-    func frame(_ seq: UInt32, display: UInt32 = 1, changed: [Int] = [0, 0, 10, 10]) -> CapturedFrame {
+    func frame(_ seq: UInt32, display: UInt32 = 1, changed: [Int] = [0, 0, 10, 10], ts: Double? = nil) -> CapturedFrame {
         var d = Self.mapping.display
         d.id = display
-        return CapturedFrame(jpeg: Data(), seq: seq, ts: Double(seq), width: 1000, height: 500, display: d, changedRect: changed)
+        return CapturedFrame(jpeg: Data(), seq: seq, ts: ts ?? Double(seq), width: 1000, height: 500, display: d, changedRect: changed)
     }
 
     @Test func nothingIsReadOrSentWhileFreefallIsOff() {
@@ -160,5 +160,21 @@ import Testing
         s.front.sent(frame(1))
         s.front.sent(frame(2))  // right after a read that took 0.4 s
         #expect(mac.tables.count == 1 && waits.last == 0.4)
+    }
+
+    @Test func aVideoAlreadyPlayingDoesNotStopTheWordsBeingRead() {
+        var moving = MovingAreas()
+        let video = [0, 0, 400, 300]
+        let started = [1, 2, 3].map { moving.moved(frame($0, changed: video, ts: Double($0) * 0.25)) }  // it started: the words wait for it
+        let playing = moving.moved(frame(4, changed: video, ts: 1))  // still playing: the words may be read
+        let dialog = moving.moved(frame(5, changed: [600, 20, 200, 120], ts: 1.25))  // a dialog elsewhere
+        #expect(started.allSatisfy { $0 } && !playing && dialog)
+    }
+
+    @Test func contentThatReplacesAOneTimeChangeIsNews() {
+        var moving = MovingAreas()
+        let skeleton = moving.moved(frame(1, changed: [0, 0, 400, 300], ts: 1))  // a pane drew once
+        let content = moving.moved(frame(2, changed: [10, 10, 200, 100], ts: 1.25))  // its real content
+        #expect(skeleton && content)
     }
 }

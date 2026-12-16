@@ -336,3 +336,36 @@ private struct RecogniserDied: Error {}
     r.timers.filter(\.live)[0].work()  // the third five minutes
     #expect(!r.talk.open && !r.mic.running)
 }
+
+@MainActor @Test func a_press_while_the_last_words_are_finishing_opens_the_microphone_again() async {
+    let r = Rig()
+    r.talk.start()
+    r.talk.finish()
+    r.talk.start()  // the next sentence, before the first one has closed
+    await r.talk.closed()
+    #expect(r.talk.open && r.mic.running)
+}
+
+@MainActor @Test func aStopBeforeTheReopenCancelsItAndTheMicrophoneStaysClosed() async {
+    let r = Rig()
+    var phases: [Talk.Phase] = []
+    r.talk.onPhase = { phases.append($0) }
+    r.talk.start()
+    r.talk.finish()
+    r.talk.start()
+    r.talk.finish()  // let go before the first one closed
+    await r.talk.closed()
+    #expect(!r.talk.open && !r.mic.running && phases == [.listening, .thinking, .listening, .thinking])
+}
+
+@MainActor @Test func theTalkKeyWhileConnectingKeepsTheConnectionBeingMade() {
+    let app = AppState()
+    let rig = Rig()
+    app.talk = rig.talk  // a fake: nothing opens the microphone
+    app.consent.accept(app.recipients)
+    app.brainURL = "not an address"  // a connect() would end in .unreachable, and starts no engine
+    app.status = .connecting
+    let attempt = app.connectionAttempt
+    app.startListening()
+    #expect(app.connectionAttempt == attempt && app.status == .connecting && rig.talk.open)
+}

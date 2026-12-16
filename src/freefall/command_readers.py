@@ -355,6 +355,8 @@ def _read_move(c: Line) -> Parsed | None:
 def _read_click(c: Line) -> Parsed | None:
     if c.rest.startswith("#"):
         return _element_line(c)
+    if c.word.lower() not in _RIGHT_CLICKS and (p := _named_line(c)) is not None:
+        return p  # click "Reply" presses it, as press "Reply" does
     tokens, quoted = split_name(c.rest)
     xy = _nums(tokens, 2)
     if xy is None:

@@ -43,7 +43,7 @@ import Testing
         let e = Executor(mode: .background, targetApp: "FixtureApp", poster: poster)
         e.runningPID = { _ in 42 }
         e.frontmostPID = { front }
-        e.pointerLocation = { (50, 50) }  // on his tab strip, off the page
+        e.pointerLocation = { poster.log.last(where: { $0.1 == .system }).map { ($0.0.x ?? 0, $0.0.y ?? 0) } ?? (50, 50) }  // starts on his tab strip; a system scroll carries it to the page
         e.scroll.sleep = { _ in c.sleeps += 1; if c.sleeps > c.delay { c.absorb(poster.log) } }
         e.scroll.warp = { c.warps.append($0) }
         e.scroll.stack = { _ in [StackedWindow(x: 0, y: 0, w: 2000, h: 2000, isTarget: onTop, owner: onTop ? nil : "Mail")] }
@@ -84,6 +84,16 @@ import Testing
             let out3 = e3.execute(down, mapping: mapping)
             #expect(out3.ok && out3.via == "ax-scroll" && poster3.log.isEmpty && q.steps == 1 && q.offset > 0 && q.warps.isEmpty)
         }
+    }
+
+    @Test func a_stop_ends_the_scroll_watch_and_never_moves_the_pointer_he_has_moved() {
+        let c = Chrome()
+        c.stuck = true
+        let (e, poster) = rig(c)
+        e.pointerLocation = { poster.log.isEmpty ? (50, 50) : (900, 900) }  // he took the mouse after the scroll went out
+        e.scroll.sleep = { _ in c.sleeps += 1; e.stopOpen() }
+        let out = e.execute(down, mapping: mapping)
+        #expect(out.error == "stopped" && c.sleeps == 1 && c.steps == 0 && c.warps.isEmpty)
     }
 
     @Test func a_scroll_that_moves_nothing_is_tried_another_way_then_told() {

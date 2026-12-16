@@ -15,14 +15,18 @@ from collections.abc import Callable, Sequence
 from ..commands import Command
 from ..elements import ACTIONABLE, ElementStore, ElementTable, element_name, useful
 from ..textfold import fold
+from ..truth import changes
 from ..types import Frame
 
 QUIET_S = 0.12
 UNCHANGED_AFTER_S = 0.2
 OPEN_UNCHANGED_AFTER_S = 0.6  # an app takes longer than a click to show itself
 POLL_S = 0.015
+MOVING_S = 1.0  # an area counts as moving only for what changed this long before the step...
+KEEPS_S = 0.5  # ...and only when it changed across at least this much time
 LIMIT_S = 4.0  # the longest a page's list is waited for before Claude is asked
 LOOK_S = 0.2  # how often the list is looked at while waiting
+STILL_LOOKS = 5  # a list that fell and stays the same this many looks (1 s) is not filling, whatever the screen does: ask
 ENOUGH = 30  # a list this long needs no more waiting
 QUIET_APPS = frozenset({"terminal", "iterm2", "iterm", "ghostty", "kitty", "alacritty", "warp", "wezterm", "hyper"})  # list nothing, whatever loads
 GOOD_LIST = 8  # named, enabled, actionable elements that make the picture unnecessary
@@ -39,20 +43,41 @@ def pauses(cmd: Command) -> bool:
     return cmd.verb == "press" and bool(keys) and (keys[-1] == "return" or "cmd" in keys)
 
 
-def _change(f: Frame) -> bool | None:
-    """True changed, False known unchanged, None not known yet."""
+def _box(box) -> bool:
+    return isinstance(box, list) and len(box) == 4 and all(type(v) is int for v in box)
+
+
+def _inside(box: list, area: list) -> bool:
+    x, y, w, h = area
+    return box[0] >= x and box[1] >= y and box[0] + box[2] <= x + w and box[1] + box[3] <= y + h
+
+
+def _moving(frames: Sequence[Frame], since: float) -> list[list[int]]:
+    """The areas that kept changing in the second before the step, at most half the screen: a ticker or video already moving
+    is not the app's reaction, but a one-time change (the last step's own reaction, a scroll) or a whole-screen scroll is."""
+    seen = [(f.t, b) for f in frames if since - MOVING_S <= f.t <= since for b in changes(f) or [] if _box(b) and b[2] * b[3] <= f.width * f.height / 2]
+    spans = {tuple(b): [t for t, o in seen if _inside(o, b)] for _, b in seen}
+    return [list(b) for b, times in spans.items() if max(times) - min(times) >= KEEPS_S]
+
+
+def _change(f: Frame, moving: list[list[int]]) -> bool | None:
+    """True changed, False known unchanged, None not known yet. A change only inside an area that was moving before the step is not news."""
     rect = f.meta.get("changed_rect")
     if rect == []:
         return False
-    return True if rect or f.changed else None
+    if not (rect or f.changed):
+        return None
+    boxes = changes(f)
+    return not (boxes and all(_box(b) and any(_inside(b, m) for m in moving) for b in boxes))
 
 
 def is_settled(frames: Sequence[Frame], since: float, now: float, *, unchanged_after: float = UNCHANGED_AFTER_S) -> bool:
+    moving = _moving(frames, since)
     last = same = None
     for f in frames:
         if f.t <= since:
             continue
-        changed = _change(f)
+        changed = _change(f, moving)
         if changed:
             last = f.t
         elif changed is False:
@@ -71,23 +96,33 @@ async def wait(ring, now: Callable[[], float], since: float, after: Command | No
         await asyncio.sleep(POLL_S)
 
 
-def loads(step: Command | None, listed: int) -> bool:
+def loads(step: Command | None, listed: int, before: int = 0) -> bool:
     """True when `step` may have loaded a page or switched app and `listed` useful elements are too few to work with.
 
-    A list with something in it is waited on only after `open` or a key with cmd (cmd+t, cmd+r): a click or Return in a small window is not a page."""
-    if step is None or not pauses(step) or listed >= GOOD_LIST:
+    A list with something in it is waited on only after `open` or a key with cmd (cmd+t, cmd+r): a click or Return in a small window is not a page.
+    A list with fewer elements than `before` (the floor: the list before it, at most ENOUGH) is a page half drawn, after any step."""
+    if step is None or not pauses(step):
+        return False
+    if listed < before:
+        return True
+    if listed >= GOOD_LIST:
         return False
     return listed == 0 or step.verb == "open" or "cmd" in (step.args.get("keys") or [])
 
 
-async def look_until_filled(store: ElementStore, key: str, stopped: Callable[[], bool]) -> None:
-    """Look at the newest list every LOOK_S until it has settled (the same count twice in a row, or ENOUGH),
-    LIMIT_S at most, and at once on a stop. An app that still lists nothing at the limit is remembered in `store.dry`."""
+async def look_until_filled(store: ElementStore, key: str, stopped: Callable[[], bool], floor: int = 0,
+                            painted: Callable[[], float | None] = lambda: None) -> None:
+    """Look at the newest list every LOOK_S until it has settled (the same count twice in a row, or ENOUGH; under `floor`,
+    that and no frame changed since the last look, or STILL_LOOKS in a row), LIMIT_S at most, and at once on a stop.
+    `painted` is when the screen last changed. An app that still lists nothing at the limit is remembered in `store.dry`."""
     loop = asyncio.get_running_loop()
-    end, before = loop.time() + LIMIT_S, None
+    end, before, same, drawn = loop.time() + LIMIT_S, None, 0, None
     while not stopped():
-        got = useful(store.latest)
-        if got >= ENOUGH or (got and got == before):
+        got, now_drawn = useful(store.latest), painted()
+        same = same + 1 if got == before else 0
+        need = 1 if got >= floor or now_drawn == drawn else STILL_LOOKS  # a dialog or a removed row sits still; a page keeps painting
+        drawn = now_drawn
+        if got >= ENOUGH or (got and same >= need):
             return
         if loop.time() >= end:
             if not got:
@@ -103,8 +138,10 @@ class Page:
 
     def __init__(self) -> None:
         self.ran = 0  # steps that had run when the model was last asked
+        self.listed = 0  # useful elements on the list it was last asked with
 
-    async def ready(self, store: ElementStore | None, ran: int, step: Command | None, app: str | None, stopped: Callable[[], bool]) -> None:
+    async def ready(self, store: ElementStore | None, ran: int, step: Command | None, app: str | None, stopped: Callable[[], bool],
+                    painted: Callable[[], float | None] = lambda: None) -> None:
         """Wait for the page's list when it is needed; a stop ends it at once and the run loop sees the stop.
 
         Not waited for: a first turn, a list that is good, an app that listed nothing through a whole wait before."""
@@ -114,8 +151,12 @@ class Page:
         key, got = app or "", useful(store.latest) if store.received else GOOD_LIST
         if got:
             store.dry.discard(key)
-        if fresh and key not in store.dry and key.casefold() not in QUIET_APPS and loads(step, got):
-            await look_until_filled(store, key, stopped)
+        pressed = step.args.get("el", 0) if step is not None else 0  # element #N was on the list it ran on: that list had N or more
+        floor = min(max(self.listed, pressed), ENOUGH)
+        if fresh and key not in store.dry and key.casefold() not in QUIET_APPS and loads(step, got, floor):
+            await look_until_filled(store, key, stopped, floor, painted)
+            got = useful(store.latest)
+        self.listed = got
 
 
 def small_change(f: Frame, base: Frame | None, min_area: float) -> bool:

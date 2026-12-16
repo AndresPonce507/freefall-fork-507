@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from . import trusted_bin
-from .base import ProviderError
+from .base import Ended, ProviderError
 
 FIRST_TEXT_S = 20.0  # no text within this long: stop
 TOTAL_S = 60.0  # a whole answer takes at most this long
@@ -43,15 +43,12 @@ _OFF = "Freefall turned Claude off."
 _GONE = "Claude stopped before it answered. It may need an update, so ask for help with the Claude program."
 _SIGNS = (".credentials.json", ".claude.json")  # Claude writes these when it signs in; only whether one exists is looked at
 _NEWER = ("served_by_anthropic", "skills", "slash_commands")  # an init without these is from a Claude too old to trust
-_OFFLINE = "Freefall can't reach Claude. Check the internet connection."
-_LIMIT = "Your Claude plan limit was reached. Try again later."
+_STILL = " Open, scroll, go to and type still work."  # what needs no Claude
+_OFFLINE = "Freefall can't reach Claude. Check the internet connection." + _STILL
+_LIMIT = "Your Claude plan limit was reached. Try again later." + _STILL
 _RESET = r"(?i)\bresets?\s+(?:at\s+)?(\d{1,2}(?::\d\d)?\s?[ap]m)\b"  # the time Claude gives for a plan limit, if it does
 _DONE = object()
 log = logging.getLogger("freefall.claude")
-
-
-class _Ended(ProviderError):
-    """An answer that ends the request: a refusal, a limit, a sign-in error or a stopped lockdown."""
 
 
 def find_claude(config: Any = None, env: dict[str, str] | None = None, home: Path | None = None) -> str | None:
@@ -162,6 +159,8 @@ def _stop(ev: dict, init: bool) -> str | None:
 def _retry(ev: dict, seen: list[tuple[float, int | None]], config_dir: str | None) -> str | None:
     """The sentence when this `api_retry` ends the request: a rate limit does; a sign-in error or no status may be a
     renewal or a blip, so the first is waited out (`seen` lists them) and the second ends it."""
+    if seen and ev.get("type") == "stream_event":
+        seen.clear()  # the retry healed: the answer goes on
     status = ev.get("error_status")
     if ev.get("subtype") != "api_retry" or status not in (None, 401, 429):
         return None
@@ -188,7 +187,7 @@ def _plain(text: str, config_dir: str | None = None) -> str:
     if any(w in low for w in ("/login", "log in", "logged in", "authenticat", "invalid api key")):
         return _signed_out(config_dir)
     if "limit" in low or "429" in low:
-        return f"Your Claude plan limit was reached. It resets at {r[1]}." if (r := re.search(_RESET, text)) else _LIMIT
+        return f"Your Claude plan limit was reached. It resets at {r[1]}.{_STILL}" if (r := re.search(_RESET, text)) else _LIMIT
     return "Claude ran into a problem. Try again."
 
 
@@ -303,7 +302,7 @@ class ClaudeTurn:
                 errs[task] = task.result()
                 if errs[task] and task is not first:
                     log.warning("Claude's second process was dropped: %s", errs[task])
-                if errs[task] is None or (task is first and isinstance(errs[task], _Ended)):
+                if errs[task] is None or (task is first and isinstance(errs[task], Ended)):
                     return errs[task]
         return errs.get(first) or next(iter(errs.values()), None)
 
@@ -363,7 +362,7 @@ class ClaudeTurn:
                 ev = await child.read(min(left, cut))
             except TimeoutError:
                 if cut < left:  # a retry with no status, and nothing after it
-                    raise _Ended(_OFFLINE) from None
+                    raise Ended(_OFFLINE) from None
                 raise
             if self._cancelled:
                 return
@@ -372,7 +371,7 @@ class ClaudeTurn:
             if ev is None:
                 raise ProviderError("Claude stopped in the middle of an answer." if got else _GONE)
             if stop := _stop(ev, init) or _retry(ev, seen, self._pool._config_dir):
-                raise _Ended(stop)
+                raise Ended(stop)
             init = init or (ev.get("type") == "system" and ev.get("subtype") == "init")
             if ev.get("type") == "result":
                 return self._finish(ev)
@@ -385,7 +384,7 @@ class ClaudeTurn:
 
     def _finish(self, ev: dict) -> None:
         if ev.get("is_error"):
-            raise _Ended(_plain(str(ev.get("result") or ev.get("subtype") or ""), self._pool._config_dir))
+            raise Ended(_plain(str(ev.get("result") or ev.get("subtype") or ""), self._pool._config_dir))
         usage = _d(ev.get("usage"))
         keys = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
         self.input_tokens = sum(v for k in keys if isinstance(v := usage.get(k), int))

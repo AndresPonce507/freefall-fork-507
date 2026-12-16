@@ -44,6 +44,7 @@ from .issues_clean import (
 )
 from .overheard import said_not_for_me
 from .redact import redact
+from .safety.vaults import password_app
 from .truth import HIS_STOPS, TOOK_OVER, Truth
 from .types import Frame
 
@@ -51,13 +52,13 @@ MAX_BYTES = 2 * 1024 * 1024  # past this the file becomes issues.old.jsonl; both
 REPEAT_S = 10  # at most one line per problem in this long
 SHOT_S = 10  # a screen picture is kept only if the frame is this fresh and nobody typed on this Mac in this long
 KEEP, MAX_SHOT, WEEK_NS = 40, 2 * 1024 * 1024, 7 * 86400 * 10**9  # pictures kept; a bigger frame is not kept; a picture's age limit
-VAULT = re.compile(r"1password|^passwords$|keychain|bitwarden|lastpass|dashlane", re.IGNORECASE)  # a password manager on screen: no picture
 PICTURE = re.compile(r"\d+\.jpg")
 ASKED, WHY, PRE = 200, 300, 20000  # PRE: how much of a long text is read at all
 SLOW_S = 8
+SILENT = "no first words in "  # brain/first_word.py: the error that asks the planner again
 IGNORED_S = 30  # the same words again this soon after they were ignored (overheard.py) are a problem of their own kind
 NOT_FAILURES = (*HIS_STOPS, "command failed or denied")  # his stops; a refusal is recorded where it happens
-SOFT = ("slow", "nothing_listed", "he_said_so", "asked_back")  # a note about the request, not a failed one
+SOFT = ("slow", "nothing_listed", "he_said_so", "asked_back", "stale_retry")  # a note about the request, not a failed one
 FAILED = re.compile(r"(?P<cmd>.*) failed \((?P<err>.*)\); the rest of that turn did not run\.", re.DOTALL)
 STALE = "The screen changed before that click; it did not run."
 SAID = re.compile(r"(that|it)\s+(didn['’]?t|did\s*not|doesn['’]?t)\s+work|that['’]?s\s+(wrong|not\s+right)|no\s+funcion[oó]|no\s+sirvi[oó]", re.IGNORECASE)
@@ -332,7 +333,7 @@ class Watcher:
         self.thrown = 0  # answers thrown away in this request
         self.truth = Truth(self._truth)  # a request called done that did nothing (truth.py)
         self.handlers = {"task_start": self._start, "turn": self._turn, "turn_done": self._turn_done, "interrupt": self._interrupt, "timing": self._timing,
-                         "refusal": self._refusal, "provider_error": self._provider_error, "task_failed": self._task_failed,
+                         "refusal": self._refusal, "provider_error": self._provider_error, "provider_retry": self._retry, "task_failed": self._task_failed,
                          "run_done": self._done}
 
     def observe(self, rec: dict[str, Any]) -> None:
@@ -355,7 +356,7 @@ class Watcher:
         """An entry for a request that was called done and did nothing, with its pictures, steps and time."""
         s = req.shown
         lines = s.get("lines") or []
-        hide = _secret or s.get("no_shot", False) or VAULT.search(s.get("app", "")) or VAULT.search(self.up)  # this picture was taken at the start: hide it as the later one is
+        hide = _secret or s.get("no_shot", False) or password_app(s.get("app", "")) or password_app(self.up)  # this picture was taken at the start: hide it as the later one is
         record(self.path, kind, scrub(why, *self.typed), app=scrub(s.get("app", self.app), *self.typed), asked=s.get("asked", "") if asked is None else asked, run=self.run,
                t=req.end, jpeg=None if hide else self._jpeg({"t": self.truth.now}), before=None if hide else req.before, took=s.get("took"),
                sent=[{"line": redact(line), "sent": x.sent, "replied": x.replied} for line, x in zip(lines, req.steps, strict=False)])
@@ -378,7 +379,7 @@ class Watcher:
     def _jpeg(self, rec: dict[str, Any]) -> bytes | None:
         """The newest screen frame, if it is fresh and he was not typing in this request or just before it: what he typed is on the screen."""
         now = rec.get("t")
-        if _secret or self.screen is None or self.no_shot or now is None or time.monotonic() - _typed_at < SHOT_S or VAULT.search(self.up) or VAULT.search(self.app):
+        if _secret or self.screen is None or self.no_shot or now is None or time.monotonic() - _typed_at < SHOT_S or password_app(self.up) or password_app(self.app):
             return None
         with contextlib.suppress(Exception):  # a failing frame source only loses the picture
             if (frame := self.screen()) and now - frame.t <= SHOT_S:
@@ -466,6 +467,11 @@ class Watcher:
     def _provider_error(self, rec: dict[str, Any]) -> None:
         self._note("request_failed", str(rec.get("error")), rec)
 
+    def _retry(self, rec: dict[str, Any]) -> None:
+        """The first words did not come in time and the request was asked again: a note, so the wait is not invisible."""
+        if str(rec.get("error")).startswith(SILENT):
+            self._note("slow", f"no first words for {rec['error'][len(SILENT):]}, asked again", rec)
+
     def _task_failed(self, rec: dict[str, Any]) -> None:
         """The task ended on an exception; a typing task keeps only its type and line, its message may quote him."""
         if not self.hit:  # a provider error was already listed in its turn
@@ -481,6 +487,8 @@ class Watcher:
             self._note("request_failed", why, rec)
         elif status == "asked" and not self.hit:  # it ended asking him back: often words cut off or misheard
             self._note("asked_back", why, rec)
+        if self.thrown == 1 and not self.stale:  # one click a later turn repaired: a note, so it is not invisible
+            self._note("stale_retry", "a click found the screen changed; a later turn redid it", rec)
         self._settle(rec)
         lines = [x.verb if self.typing else scrub(x.line, *self.typed) for x in (self.truth.cur.steps if self.truth.cur else ())]
         self.truth.finish(rec, {"asked": self.mark or self.asked, "app": self.app, "no_shot": self.no_shot, "took": round(rec["t"] - self.start, 1), "lines": lines})

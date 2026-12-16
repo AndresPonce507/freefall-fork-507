@@ -49,6 +49,10 @@ class ProviderError(RuntimeError):
         super().__init__(*(redact(a) if isinstance(a, str) else a for a in args))
 
 
+class Ended(ProviderError):
+    """An answer that ends the request: a refusal, a limit, a sign-in error or no connection. Asking again changes nothing."""
+
+
 @dataclass
 class StreamTiming:
     """Wall-clock marks (time.monotonic seconds) for one streamed request."""

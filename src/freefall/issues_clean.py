@@ -16,7 +16,7 @@ CAPS = {"why": 300, "asked": 200, "app": 200, "note": 300}  # cut after cleaning
 LIGHT = ("at", "build", "from", "kind", "id", "run", "screen", "before")  # the list's own fields: only keys, emails and secret phrases come out
 PLAIN = ("step_failed", "refused", "no_answer", "not_shown", "nothing_listed", "slow", "he_said_so", "asked_back", "ignored_him",
          "he_corrected", "nothing_changed", "asked_again", "he_took_over", "fixed")  # their quoted words are button names: kept if short
-OWN = ("refused", "no_answer", "not_shown", "slow", "nothing_listed", "nothing_changed", "asked_again", "he_took_over", "ignored_him")  # the app's own words, not an echo
+OWN = ("refused", "no_answer", "not_shown", "slow", "nothing_listed", "nothing_changed", "asked_again", "he_took_over", "ignored_him", "stale_retry")  # the app's own words, not an echo
 TYPED = re.compile(r"\b(?:type|write)\b([^\n]*)", re.IGNORECASE)  # the rest of a line from `type`: type "text", type #3 "text", type in "To" "text"
 STRING = re.compile(r"""(["'])((?:(?!\1)[^\\\n]|\\.?)*)(?:\1|$)""", re.MULTILINE)  # an unclosed string runs to the line's end, so the scan never starts again
 BARE = re.compile(r"[\s:]*(?:#\d+)?[\s:]*(.*)")  # type text, type #3 text
@@ -61,7 +61,9 @@ LONG = re.compile(r"\b(?=\w*\d)(?=\w*[A-Za-z])\w{24,}")  # a key of a shape reda
 MIXED = re.compile(r"[A-Za-z]\d|\d[A-Za-z]")  # letters and digits in one word: hunter2 is a password, not a button
 QUOTED = re.compile(r"\"[^\"]*\"|“[^”]*(?:”|$)|(?<!\w)'[^']*'(?!\w)")
 DICTATE = re.compile(r"\b(?:(?:type|write)\b(?!\s+(?:of|is|are|was|and)\b)|escribe|escribir|teclea|teclear|dicta|dictate)\b|\b(?:saying|says|diciendo|que diga|que dice|dile que|tell (?:him|her|them) that"
-                     r"|with the (?:text|message)|con el (?:texto|mensaje))\b", re.IGNORECASE)
+                     r"|with the (?:text|message)|con el (?:texto|mensaje))\b"
+                     r"|\b(?:text|message|whatsapp|tell|dile a|escr[ií]bele|m[aá]ndale)\s+(?!(?:and|or|to|the|a|an|web|on|in|for|from|with|app|this|that|it|me|my|y|o|el|la|de)\b)\w+[\s,:;-]+\w+"
+                     r"|\b(?:change|replace|cambia|reemplaza)\b.+\b(?:to|por)\s+\w+\s+\w+", re.IGNORECASE)  # a message verb, a name, then a body; or a change to new words
 _PROSE = ("is", "of", "object", "mismatch", "error", "failed", "did", "was", "not", "name", "field", "checking", "hint")  # `type` that is not a command
 
 

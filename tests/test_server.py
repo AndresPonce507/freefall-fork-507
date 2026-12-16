@@ -140,6 +140,8 @@ def test_held_modifier_runs_without_confirmation_but_delete_asks(tmp_path):
             await send(ws, "ax.elements", table="t9", frame_seq=17, frame=[128, 96], elements=[], app="1Password")
             await asyncio.sleep(0.05)
             assert s.telemetry._watch.up == "1Password"  # the problem list is told what is in front: it takes no picture of a password manager
+            await send(ws, "ax.elements", table="t10", frame_seq=18, frame=[128, 96], elements=[], app="Safari")  # he leaves it: a step in it would be refused
+            await asyncio.sleep(0.05)
             work = asyncio.create_task(s.call("act", lines=["scroll 64 48 0 120"]))
             command = (await until(ws, "computer.commands"))["cmds"][0]
             observed = {"moved": "no", "reply": "Already at the bottom"}  # what the app saw of the page itself
@@ -155,15 +157,13 @@ def test_held_modifier_runs_without_confirmation_but_delete_asks(tmp_path):
     asyncio.run(run())
 
 
-def test_confirmations_off_never_asks():
+def test_an_old_client_saying_confirmations_off_is_still_asked():
     async def run():
         async with client("background", confirmations=False) as (ws, s):
-            assert s.confirmations is False and s.capture_mode == "screen"
             work = asyncio.create_task(s.call("act", lines=[DELETE]))
-            command = (await until(ws, "computer.commands"))["cmds"][0]
-            assert command["line"] == DELETE
-            await ack(ws, command)
-            assert (await work) == [f"{DELETE} (ok)"]
+            q = await until(ws, "confirm.request")
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            assert "denied" in (await work)[-1]
 
     asyncio.run(run())
 
@@ -238,8 +238,8 @@ def test_wire_gate_honors_risk_check_off_in_dry_run_only():
 
 @pytest.mark.parametrize("mode", ["background", "drive"])
 def test_wire_gate_still_asks_in_live_modes_with_risk_check_off(mode):
-    # A config file must not turn off the send/delete/pay confirmation when input is real.
-    decider = FakeDecider({"risk": 4})
+    # A config file must not turn off the send/delete/pay confirmation when input is real, nor a fake checker that scores 0.
+    decider = FakeDecider({"risk": 0})
     s = Session(Config(decider="fake", risk_check="off"))
     try:
         s.cmd_id = "c_test"
@@ -254,7 +254,7 @@ def test_wire_gate_still_asks_in_live_modes_with_risk_check_off(mode):
 
         gate.confirm = confirm
         verdict = asyncio.run(gate.check(parse_line('click 10 10')))
-        assert decider.calls and asked == ["click 10 10"]
+        assert asked == ["click 10 10"]
         assert verdict.action == "deny" and "not confirmed" in verdict.reason
     finally:
         s.tasks.close()

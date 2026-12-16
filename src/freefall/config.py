@@ -41,7 +41,6 @@ CONFIG_PATHS = [
 # variables still apply.
 CWD_CONFIG_UNTRUSTED = frozenset({
     "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s",
-    "confirmations",
     "pointer", "dexter_url", "dexter_allow_cleartext", "claude_bin",
 })
 
@@ -85,10 +84,6 @@ class Config:
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
     risk_timeout_s: float = 2.5
     risk_check: str = "mutating"  # "mutating" | "off"
-    # Ask before irreversible, high-risk actions (send, delete, pay,
-    # credentials). False: never ask; deny rules still apply. A client can
-    # turn it off per session (session.create `confirmations: false`).
-    confirmations: bool = True
 
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and
@@ -191,9 +186,16 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
             setattr(cfg, key, _checked(key, getattr(cfg, key), value))
 
 
-def _coerce(current: Any, raw: str) -> Any:
+TRUE_WORDS = {"1", "true", "yes", "on"}
+FALSE_WORDS = {"0", "false", "no", "off"}
+
+
+def _coerce(current: Any, raw: str, name: str) -> Any:
     if isinstance(current, bool):
-        return raw.lower() in {"1", "true", "yes", "on"}
+        word = raw.strip().lower()
+        if word not in TRUE_WORDS | FALSE_WORDS:
+            raise ConfigError(f"{name}: '{raw}' is not true or false")
+        return word in TRUE_WORDS
     if isinstance(current, int):
         return int(raw)
     if isinstance(current, float):
@@ -235,10 +237,10 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
     for f in fields(cfg):
         raw = os.environ.get(f"FREEFALL_{f.name.upper()}")
         if raw is not None and not isinstance(getattr(cfg, f.name), dict):
-            setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw))
+            setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, f"FREEFALL_{f.name.upper()}"))
     for env, name in FREEFALL_ENVS.items():
         if os.environ.get(env):
-            setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env]))
+            setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env], env))
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
     return cfg

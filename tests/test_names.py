@@ -3,7 +3,7 @@
 import asyncio
 
 from freefall.brain.names import bind, named
-from freefall.commands import quote
+from freefall.commands import Rejected, parse_line, quote
 from freefall.elements import ElementStore, parse_table
 
 
@@ -91,3 +91,32 @@ def test_two_names_cut_alike_press_nothing():
     shown = head[:60].rstrip() + "…"
     assert _pressed(shown, *twins) is None and _pressed(head[:60], *twins) is None
     assert _pressed(shown, twins[0], el(9, "AXButton", shown)) is None  # reads the same: not told apart
+
+
+def test_plain_spellings_bind_the_typographic_names_the_mac_shows():
+    for said, shown in [("Dont Save...", "Don’t Save…"), ("Don't Save", "Don’t Save"), ("Next", "Next ›"), ("Wi-Fi", "Wi‑Fi")]:
+        assert _pressed(said, el(4, "AXButton", shown), el(5, "AXButton", "Other")) == "press #4"
+    assert _pressed("Next", el(4, "AXButton", "Next page")) is None  # a word after it is another name
+
+
+def test_a_half_quoted_type_line_is_refused_not_typed():
+    for line in ('type "hello" in "Subject"', 'type "cats" and press return', 'type in To "ana"', 'type "hi"in "Subject"'):
+        assert isinstance(parse_line(line), Rejected), line
+    assert parse_line('type into "To" "ana"').args["named"].text == "ana"  # `into` is `in`
+    assert parse_line('type "He said "yes" today"').args["text"] == 'He said "yes" today'
+
+
+def test_click_with_a_name_presses_that_name():
+    for line in ('click "Reply"', 'click on "Reply"', 'press on "Reply"'):
+        assert parse_line(line).args["named"] == named('press "Reply"'), line
+    assert parse_line('rightclick "Reply"') is None  # a right click is not a press
+    assert parse_line('click "cmd+q"').verb == "named"  # a click names an element, it never presses keys
+
+
+def test_type_and_focus_take_the_field_and_press_takes_the_button_when_both_are_named():
+    field, button = el(3, "AXSearchField", "Search"), el(4, "AXButton", "Search")
+    for verb, line in (("type", 'type in "Search" "x"'), ("focus", 'focus "Search"')):
+        store = ElementStore()
+        store.put(table(button, field))
+        assert asyncio.run(bind(named(line), store, timeout_s=0)).split()[1] == "#3", verb
+    assert _pressed("Search", button, field) == "press #4"

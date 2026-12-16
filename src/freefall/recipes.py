@@ -32,6 +32,7 @@ _STEP = re.compile(r'press [^#\s]\S*|open "[^"]+"')
 _QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"')
 _SLOT = "\0"  # where a blank task has its name
 _BLANK_WORDS = 4  # a blank is 1 to 4 words
+_SHORT_NAME = 3  # a name he did not say, longer than this or with a digit, is page text that changes
 _POSSESSIVE = re.compile(r"['\u2019]s$", re.IGNORECASE)  # "Ana's chat" names Ana
 _CHORD = frozenset({"cmd", "rightcmd", "control", "rightcontrol", "option", "rightoption"})
 # A symlink must not be followed, and a FIFO must not block the read.
@@ -96,6 +97,17 @@ def steps(lines: Sequence[object]) -> tuple[str, ...] | None:
             return None
         out.append(cmd.raw)
     return tuple(out) or None
+
+
+def _stale(lines: Sequence[str], text: str) -> bool:
+    """A press on a long or numbered name he never said: a headline or a count that is not there tomorrow."""
+    said = f" {_fold(text)} "
+    for line in lines:
+        n = named(line)
+        if n and n.verb == "press" and (len(n.name.split()) > _SHORT_NAME or any(c.isdigit() for c in n.name)) \
+                and f" {_fold(n.name)} " not in said:
+            return True
+    return False
 
 
 def _inner(quoted: str) -> str:
@@ -191,7 +203,7 @@ class Recipes:
     def learn(self, text: str, app: str, lines: Sequence[str]) -> bool:
         kept = steps(lines)
         key = (_key(app), _key(text))
-        if kept is None or not all(key) or _secret(text):
+        if kept is None or not all(key) or _secret(text) or _stale(kept, text):
             return False
         entries = [e for e in self._entries() if (e["app"], e["text"]) != key]
         entries.append({"app": key[0], "text": key[1], "lines": kept})

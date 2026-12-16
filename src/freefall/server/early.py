@@ -19,7 +19,7 @@ from os.path import commonprefix
 from typing import Any, Protocol
 
 from ..elements import ElementStore, ElementTable
-from ..providers.base import Provider
+from ..providers.base import Ended, Provider
 from ..types import Frame, Message, ToolSpec
 
 # Its own list: a trailing "ok", "so" or "hey" can be the message.
@@ -90,6 +90,20 @@ class _Held:
             await self.started.turn.cancel()
 
 
+class _Failed:
+    """A turn that only raises the error that ended the request."""
+
+    def __init__(self, error: Ended):
+        self.error = error
+
+    async def __aiter__(self) -> AsyncIterator[str]:
+        raise self.error
+        yield ""
+
+    async def cancel(self) -> None:
+        pass
+
+
 class _Replay:
     """A held answer as a turn: what follows the lines that already ran, as it comes."""
 
@@ -128,7 +142,7 @@ class EarlyStart:
         safe: Callable[[str], bool],
         min_words: int = 3,
         fresh_s: float = 0.4,
-        quiet_s: float = 0.12,
+        quiet_s: float = 0.0,
         max_live: int = 3,
     ):
         self._ask, self._safe, self.min_words, self.max_live = ask, safe, min_words, max_live
@@ -159,6 +173,7 @@ class EarlyStart:
         self._table: ElementTable | None = None
         self._ran: tuple[str, ...] = ()
         self._blocked = False
+        self._ended: Started | None = None  # a held answer that ended the request: nothing more is asked
         return gone
 
     def _cancel(self, held: _Held) -> None:
@@ -168,7 +183,11 @@ class EarlyStart:
 
     def _purge(self) -> None:
         for key in [k for k, h in self._held.items() if h.error is not None]:
-            self._cancel(self._held.pop(key))  # failed while held: as if never asked
+            held = self._held.pop(key)
+            if isinstance(held.error, Ended):  # a limit or sign-out is his whole request's answer
+                s = held.started
+                self._ended = Started(s.text, s.frame, None, _Failed(held.error))
+            self._cancel(held)  # failed while held: as if never asked
 
     def hear(self, text: str) -> None:
         """Ask a partial at once when the last request is older than `fresh_s`; else once `quiet_s` passes with no newer words."""
@@ -187,7 +206,7 @@ class EarlyStart:
     def _send(self, text: str, key: tuple[str, ...]) -> None:
         self._timer = None
         loop = asyncio.get_running_loop()
-        if key in self._held:
+        if key in self._held or self._ended:
             return
         try:
             started = self._ask(text)
@@ -225,11 +244,13 @@ class EarlyStart:
         """The answer asked with these words, once it has written the lines `agreed` gave; the rest are cancelled."""
         self._purge()
         held = self._held.pop(words(text), None)
-        ran = tuple(self._released)
+        ran, ended = tuple(self._released), self._ended
         gone = self._end()
         self._ran = ran
         for other in gone:
             self._cancel(other)
+        if ended is not None:
+            return ended
         if held is None:
             return None
         lines = tuple(line for line, _ in held.complete())
@@ -277,8 +298,8 @@ class FirstAnswer:
                     yield chunk
                 finished = True
                 return
-            except Exception:  # broke or diverged before anything went out: ask the real one
-                if sent:
+            except Exception as exc:  # broke or diverged before anything went out: ask the real one
+                if sent or isinstance(exc, Ended):
                     raise
             finally:
                 if not finished:

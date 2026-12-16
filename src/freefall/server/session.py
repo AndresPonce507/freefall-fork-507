@@ -62,10 +62,9 @@ class Session:
         self.serial = 0
         self.pending = {}
         self.job = self.signoff = None  # signoff: the task that returns the capsule from "Not for me?" to Listening
-        self.current = None
-        self.stopping = False
+        self.current, self.stopping = None, False
         self.asking = set()  # the ids of the questions put to him that wait for an answer
-        self.stopped = set()
+        self.stopped, self.sent = set(), {}  # sent: task id -> the row the app last got, so a task is told only when it changed
         self.state = {}
         self.held = set()
         self.status = "Listening"
@@ -74,7 +73,6 @@ class Session:
         self.display = 0
         self.target_app = None  # from session.create: the app the client aims input at, if any
         self.capture_mode = "screen"  # or "app" (Private mode: only target_app's windows, masked); the pointer lane needs "app"
-        self.confirmations = getattr(cfg, "confirmations", True)
         self.last_error = None
         self.capabilities = set()
         self.acted = []  # (t, verb, line) for every acknowledged mutating command
@@ -204,8 +202,6 @@ class Session:
         # Clients from before capture modes limited capture to the target app.
         # ("app" without a target app: the client captures nothing.)
         self.capture_mode = capture or ("app" if self.target_app else "screen")
-        if data.get("confirmations") is False:
-            self.confirmations = False
         await self.emit(
             "session.created",
             session=self.id,
@@ -288,12 +284,13 @@ class Session:
     def describe(self, t):
         if t is None:
             raise ValueError("unknown task")
-        state = "stopped" if t.id in self.stopped else t.status
-        return dict(task_id=t.id, title=shown_title(t.title), state=state, notes=self.tasks.notes(t.id))  # the app keeps a history file: no secret in a title
+        return dict(task_id=t.id, title=shown_title(t.title), state="stopped" if t.id in self.stopped else t.status, notes=self.tasks.notes(t.id))  # the app keeps a history file: no secret in a title
 
     async def publish_tasks(self):
         for t in self.tasks.list():
-            await self.emit("task.updated", **self.describe(t))
+            if self.sent.get(t.id) != (row := self.describe(t)):
+                await self.emit("task.updated", **row)
+                self.sent[t.id] = row
 
     @property
     def private_capture(self):
@@ -334,6 +331,7 @@ class Session:
             tasks=self.tasks,
             gate=WireGate(self, decision),
             printer=lambda _: None,
+            cursor=(lambda: (p["x"], p["y"])) if (p := self.request_pointer) else None,  # the stream draws no pointer: Claude reads it as text
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=None if self.local else self.elements,
             menu=lambda: self.menu if self.menu_app == self.front else (),
@@ -350,8 +348,7 @@ class Session:
                 background=self.mode == "background",
             ),
         )
-        state_hint = {k: v for k, v in self.state.items() if k != "drive_consent"}
-        if state_hint:
+        if state_hint := {k: v for k, v in self.state.items() if k != "drive_consent"}:
             b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
         if guide and self.guide_history:
             b.hints.append("Earlier in this conversation (oldest first):\n" + "\n".join(
@@ -421,8 +418,8 @@ class Session:
         await self._job(t, self.run_plan(b, t, ran, asked))
 
     async def run_plan(self, b, t, ran, asked=False):
-        await self.publish_tasks()
         await self.label("Thinking")
+        await self.publish_tasks()
         await self.fresh()
         result = await b.run(t.title)
         if self.claude_ask is not None and self.claude_ask.brain is b:

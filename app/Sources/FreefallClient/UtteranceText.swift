@@ -13,6 +13,9 @@ public struct UtteranceText: Equatable, Sendable {
     /// Only lead-in words (and openers), or one bare verb: he has not asked for anything yet. "you" counts only here: "can you".
     static let leadIns = Set("you okay ok so hey freefall well oh entonces bueno pues oye".split(separator: " ").map(String.init))
     static let bareVerbs = Set("scroll click open search find show select close press tap send switch".split(separator: " ").map(String.init))
+    /// "click that": a bare verb, maybe "on", then a pronoun. It is a whole command, so it ends at the normal wait, not the open one.
+    static let deicticVerbs = Set("click open close copy select delete play press tap".split(separator: " ").map(String.init))
+    static let pronouns = Set("that him her them".split(separator: " ").map(String.init))
     /// Whole phrases that end in an opener word and are done: they do not wait for more.
     static let whole: Set<String> = [
         "turn it on", "turn on", "switch on", "zoom in", "log in", "sign in", "what is that", "what's that", "read that", "explain that",
@@ -57,6 +60,7 @@ public struct UtteranceText: Equatable, Sendable {
         let line = words.joined(separator: " ")
         if words.isEmpty { return Self.shortWait }
         if Self.stops.contains(line) { return Self.stopWait }
+        if Self.isDeictic(words) { return Self.normalWait }
         let open = Self.endsOpen(words) && !Self.whole.contains(line)
         if Self.plain.contains(line) || (words.count == 2 && (words[0] == "open" || words[0] == "abre") && !open) { return Self.shortWait }
         let lead = words.allSatisfy { Self.leadIns.contains($0) || Self.openers.contains($0) }
@@ -69,6 +73,11 @@ public struct UtteranceText: Equatable, Sendable {
             .split(separator: " ").map { $0.trimmingCharacters(in: .punctuationCharacters) }.filter { !$0.isEmpty }
         if words.last == "please" { words.removeLast() } else if words.suffix(2) == ["por", "favor"] { words.removeLast(2) }
         return words
+    }
+
+    private static func isDeictic(_ words: [String]) -> Bool {
+        guard (2...3).contains(words.count), deicticVerbs.contains(words[0]), pronouns.contains(words[words.count - 1]) else { return false }
+        return words.count == 2 || ["on", "in", "at"].contains(words[1])
     }
 
     /// The last word needs another. "para" is Spanish "for" only after at least two other words; alone it is a stop.

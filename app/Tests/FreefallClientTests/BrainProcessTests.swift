@@ -100,6 +100,32 @@ import Testing
         #expect(!b.running)
     }
 
+    @Test func theLogIsKeptAcrossStartsRotatesWhenBigAndNotesHowTheBrainEnded() throws {
+        let b = BrainProcess()
+        b.install = BrainLaunch.Install(python: "/usr/bin/false")
+        b.bundlePath = "/nonexistent/app/build/Freefall.app"
+        b.logURL = scratchLog("kept")
+        let old = b.logURL.appendingPathExtension("1")
+        defer { try? FileManager.default.removeItem(at: b.logURL); try? FileManager.default.removeItem(at: old) }
+        try Data("older run\n".utf8).write(to: b.logURL)
+        let port = freePort()
+        let fd = foreignListener(port: port)  // the start counts as up, so its quick end is reported
+        defer { close(fd) }
+        #expect(b.start(host: "127.0.0.1", port: port, providerSpec: "fake:demo") == .started)
+        func waitForNote() {
+            let deadline = Date().addingTimeInterval(5)
+            while !b.logTail().contains("exit status 1"), Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        }
+        waitForNote()
+        let text = String(decoding: try Data(contentsOf: b.logURL), as: UTF8.self)
+        #expect(text.hasPrefix("older run\n") && text.contains("exit status 1"))
+        try Data(count: BrainProcess.logLimit + 1).write(to: b.logURL)
+        #expect(b.start(host: "127.0.0.1", port: port, providerSpec: "fake:demo") == .started)
+        waitForNote()
+        #expect(FileManager.default.fileExists(atPath: old.path))
+        #expect((try Data(contentsOf: b.logURL)).count < BrainProcess.logLimit)
+    }
+
     @Test func aBrainSomeoneElseRunsIsLeftAlone() {
         let b = BrainProcess()
         b.logURL = scratchLog("foreign")

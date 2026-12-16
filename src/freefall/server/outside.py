@@ -16,11 +16,13 @@ MAX_SHOWN = 300
 PAUSE_S = 30
 MAX_NOS = 3
 LOOK_S = 300
+FRAME_S = 2  # the app sends a picture at least every second; a newest one older than this means the screen is not being watched
 ARGS = {
     "observe": (), "tasks": (), "stop": (), "task_status": ("id",), "set_mode": ("mode",),
     "run_task": ("text", "mode"), "act": ("lines",), "decide": ("questions",),
 }
 asking = WeakSet()  # sessions waiting on his answer: no second ask, no mode change
+by_other = WeakKeyDictionary()  # session -> ids of the tasks another program started: their sends and deletes wait for his Yes
 trust = WeakKeyDictionary()  # session -> _Trust: gone with the app's connection
 
 
@@ -98,6 +100,12 @@ async def _ask(session, summary, reader, st):
     raise ValueError("he did not approve this request")
 
 
+def _recent(session):
+    f = session.ring.newest()
+    if f is not None and session.clock.now() - f.t > FRAME_S:
+        raise ValueError("the last picture of his screen is old: try again in a moment")
+
+
 def _looking(session, st):
     return session.clock.now() < session.look_until
 
@@ -108,6 +116,7 @@ async def _look(session, op, args, reader, st):
     if not _looking(session, st):
         await _ask(session, "Other program wants to see your screen", reader, st)
         session.look_until = session.clock.now() + LOOK_S
+    _recent(session)
     result = await session.call(op, **args)
     if not _looking(session, st):  # the five minutes ended, or a stop came, while it was taken
         raise ValueError("the time to look ended")
@@ -126,7 +135,11 @@ async def _act(session, op, args, reader, st):
     session.validate_mode(mode)
     if session.mode != before:
         raise ValueError("the mode changed while he was asked")
-    return await session.call(op, **args)
+    _recent(session)
+    result = await session.call(op, **args)
+    if op == "run_task":  # no wait between the task starting and this line: its first question comes after
+        by_other.setdefault(session, set()).add(result["task_id"])
+    return result
 
 
 async def call(session, req, reader=None):

@@ -95,12 +95,13 @@ extension ClientSession {
         }
         let mapping = latest
         let inFront = config.targetApp == nil ? front.currentApp()?.pid : nil
+        let mayMove = front.isOnlyOne(entry, n: ref.n, table: ref.table)
         let run = { [weak self] in
             guard let self, self.generation == ticket else { return }
             self.work.async {
                 guard self.generation == ticket else { return }
                 let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping, front: inFront,
-                                                live: { self.generation == ticket })
+                                                live: { self.generation == ticket }, mayMove: mayMove)
                 DispatchQueue.main.async {
                     guard self.generation == ticket else { return }
                     if out.ok, command.isShow { self.show(command, mapping: mapping, outcome: out) }

@@ -219,7 +219,6 @@ def test_typing_into_a_secret_field_is_denied():
     for line, after in (('type #1 "4111111111111111"', None), ('type "4111111111111111"', "focus #1"),
                         ('type #1 "1234\\n"', None)):  # no answer or setting loosens it
         assert check(Online(), line, table(card), after) == "deny", line
-        assert check(None, line, table(card), after, confirmations=False) == "deny", line
     assert verdict('type #1 "x"', el(1, role="AXTextField", name="Notes")) == "allow"
     assert verdict('type "4111 1111 1111 1111"') == "confirm"
     assert verdict('type "call 5551234"') == "allow"
@@ -321,7 +320,7 @@ def opened(url):
 
 
 def test_everyday_and_bare_addresses_open():
-    for url in (*SITES.values(), "https://example.org", "http://news.example.org/"):
+    for url in (*SITES.values(), "https://example.org", "http://www.example.org/"):
         assert verdict("open " + quote(url)) == "allow", url
 
 
@@ -370,7 +369,6 @@ def test_tricks_to_hide_data_or_the_host_still_ask():
 def test_no_checker_answer_or_setting_loosens_the_open_rules():
     for url, want in (("https://x.example.org/p?token=abc", "confirm"), ("mailto:a@b.org?attach=/etc/hosts", "deny")):
         assert check(Online(), "open " + quote(url)) == want, url
-    assert check(None, "open " + quote("mailto:a@b.org?attach=/f"), confirmations=False) == "deny"
 
 
 def test_a_button_that_books_or_reserves_asks():
@@ -640,3 +638,35 @@ def test_everyday_names_that_hold_a_risky_word_run():
         assert verdict("press #1", el(1, "AXLink", name)) == "allow", name
     for name in ("Cómo comprar bitcoin de forma segura", "Buy it again", "Subscribe & Save", "What are you waiting for? Order now", "Why wait? Buy for $5 now", "Order by phone and pay", "How to cancel a plan? Pay today"):
         assert waits("press #1", el(1, "AXLink", name)), name
+
+
+def test_risk_check_off_never_skips_the_yes_when_live():
+    asked = []
+
+    async def no(cmd, verdict):
+        asked.append(cmd.raw)
+        return False
+
+    t = table(el(1, name="Send"))
+    gate = SafetyGate(None, mode="off", live=True, confirm=no)
+    assert asyncio.run(gate.check(parse_line("press #1", elements=t), table=t)).action == "deny" and asked
+
+
+def test_cmd_return_in_gmail_waits_for_his_yes_like_its_send_button_and_like_mails_shortcut():
+    body = {**el(5, "AXTextArea", "Message Body", y=100, w=300, h=100), "focused": True}
+    assert steps(["press return"], body, app="Google Chrome") == ["confirm(auto)"]  # a plain Return still counts down
+    assert steps(["press cmd+return"], body, app="Google Chrome") == ["confirm"]
+    assert steps(["press cmd+shift+d"], body, app="Mail") == ["confirm"]
+
+
+def test_a_step_in_a_password_app_is_refused_but_settings_still_run():
+    for app in ("1Password", "Authy Desktop", "Contraseñas"):
+        assert [verdict(line, el(1), app=app) for line in ("click 20,20", "type \"x\"", "press cmd+c")] == ["deny"] * 3
+    assert steps(["click 20,20"], el(1), app="1Password") == ["deny"]  # the real gate agrees
+    assert verdict("open Safari", app="1Password") == "allow"  # the way out stays open
+    assert verdict("click 20,20", el(1), app="System Settings") != "deny"
+
+
+def test_acting_right_after_opening_a_password_app_is_refused_before_the_front_app_is_known():
+    assert steps(["open 1Password", "press cmd+c"], app="Safari") == ["confirm", "deny"]
+    assert steps(["open 1Password", "open Safari", "press cmd+c"], app="Safari") == ["confirm", "allow", "allow"]

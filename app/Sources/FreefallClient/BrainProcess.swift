@@ -21,6 +21,7 @@ public final class BrainProcess {
     public private(set) var process: Process?
     private var launch: Launch?
     private var retired = false
+    private var logFrom = 0  // where this launch's own output starts in the log
     public private(set) var spec: String?
     /// What the brain we started must prove it holds. Handed over in its environment only.
     private(set) var token: String?
@@ -35,6 +36,8 @@ public final class BrainProcess {
     public var logURL = BrainProcess.defaultLogURL
     public var baseEnvironment = ProcessInfo.processInfo.environment
     let queue = DispatchQueue(label: "ai.freefall.brain")
+
+    public static let logLimit = 5_000_000  // past this the log moves to brain.log.1
 
     public static var defaultLogURL: URL {
         let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
@@ -78,9 +81,14 @@ public final class BrainProcess {
         func silence() { lock.withLock { quiet = true } }
     }
 
-    private func report(_ l: Launch) {
+    private func report(_ l: Launch, _ p: Process) {
         let tail = BrainLaunch.redact(logTail(), secrets: l.secrets)
         let last = tail.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty } ?? ""
+        let how = p.terminationReason == .exit ? "exit status \(p.terminationStatus)" : "signal \(p.terminationStatus)"
+        if let h = openLog() {
+            try? h.write(contentsOf: Data("\n[Freefall] The brain ended: \(how)\n".utf8))
+            try? h.close()
+        }
         let exit = Exit(lastLine: String(last.prefix(160)))
         DispatchQueue.main.async { [weak self] in self?.onExit?(exit) }
     }
@@ -140,16 +148,14 @@ public final class BrainProcess {
         var env = BrainLaunch.childEnvironment(base: baseEnvironment)
         env["FREEFALL_APP_TOKEN"] = fresh
         p.environment = env
-        let log = logURL
-        // Owner-only log (0600): it holds what the brain said.
-        FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
-        if let h = try? FileHandle(forWritingTo: log) {
+        if let h = openLog() {
+            logFrom = Int((try? h.seekToEnd()) ?? 0)
             p.standardOutput = h
             p.standardError = h
         }
         let launched = Launch(secrets: [fresh])
-        p.terminationHandler = { [weak self] _ in
-            if launched.processEnded() { self?.report(launched) }
+        p.terminationHandler = { [weak self] done in
+            if launched.processEnded() { self?.report(launched, done) }
         }
         let pipe = Pipe()  // we keep the write end; it closes when this app exits
         p.standardInput = pipe
@@ -167,7 +173,7 @@ public final class BrainProcess {
         let deadline = Date().addingTimeInterval(startTimeout)
         while Date() < deadline {
             if Self.listening(host: host, port: port) {
-                if launched.arm() { report(launched) }
+                if launched.arm() { report(launched, p) }
                 return .started
             }
             if !p.isRunning { break }
@@ -185,9 +191,21 @@ public final class BrainProcess {
         stdinPipe = nil
     }
 
+    /// Appends (the earlier runs stay), owner-only (0600) since it holds what the brain said; a log past `logLimit` is moved aside first.
+    private func openLog() -> FileHandle? {
+        let fm = FileManager.default
+        if ((try? fm.attributesOfItem(atPath: logURL.path))?[.size] as? Int ?? 0) > Self.logLimit {
+            let old = logURL.appendingPathExtension("1")
+            try? fm.removeItem(at: old)
+            try? fm.moveItem(at: logURL, to: old)
+        }
+        let fd = open(logURL.path, O_WRONLY | O_APPEND | O_CREAT, 0o600)
+        return fd < 0 ? nil : FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
+
     func logTail(bytes: Int = 4000) -> String {
         guard let d = try? Data(contentsOf: logURL) else { return "" }
-        return String(decoding: d.suffix(bytes), as: UTF8.self)
+        return String(decoding: d.dropFirst(min(logFrom, d.count)).suffix(bytes), as: UTF8.self)
     }
 
     func stopNow() {

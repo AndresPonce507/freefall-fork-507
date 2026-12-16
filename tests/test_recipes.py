@@ -170,3 +170,11 @@ def test_the_file_is_read_again_only_after_it_changed(tmp_path, monkeypatch):
     reads.clear()
     assert recipes.find("open the chat with Luis", "Messages") and recipes.find("open the chat with Luis", "Messages")
     assert len(reads) == 1
+
+
+def test_a_press_on_changing_page_text_is_not_learned_unless_he_said_it(tmp_path):
+    recipes = Recipes(tmp_path / "recipes.json")
+    for name in ("Fed holds rates steady again today", "Inbox 12", "Inbox (12)"):
+        assert recipes.learn("read the news", "Safari", [f'press "{name}"']) is False, name
+    assert recipes.learn("read the news", "Safari", ['press "Top story"', "press cmd+n"]) is True
+    assert recipes.learn("click Fed holds rates steady again", "Safari", ['press "Fed holds rates steady again"']) is True

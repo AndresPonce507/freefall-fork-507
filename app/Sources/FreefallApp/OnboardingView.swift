@@ -3,7 +3,7 @@ import FreefallCore
 import SwiftUI
 
 /// One page per permission, then pick a model, what Freefall sends (accepted
-/// once, before any frame leaves), a dry run, and "Say hi".
+/// once, before any frame leaves), a dry run, and a first real command.
 /// 540 x 470, hidden title bar.
 struct OnboardingView: View {
     enum Page: Int, CaseIterable { case microphone, screen, accessibility, model, share, tryIt, sayHi }
@@ -13,6 +13,8 @@ struct OnboardingView: View {
     @StateObject var mic = MicrophonePermission()
     @State var page: Page = .microphone
     @State var replied = false
+    @State var arrived = Date()
+    @State var dictationReady: Bool?
     var finish: () -> Void = {}
 
     /// `page` and `replied` set the initial values of the matching @State, so the
@@ -42,6 +44,9 @@ struct OnboardingView: View {
         .ignoresSafeArea()
         .animation(Theme.Motion.soft, value: page)
         .onAppear { perms.poll() }
+        .onChange(of: page) { _, now in if now == .sayHi { arrived = Date() } }
+        .onChange(of: state.tasks) { _, all in if page == .sayHi, Self.firstSuccess(all, since: arrived) { replied = true } }
+        .task(id: page) { if page == .sayHi { dictationReady = await Ears.make(locale: .current) != nil } }
         .onDisappear { perms.stopPolling() }
         // Back from System Settings: pick up a microphone switch turned on there.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -66,6 +71,16 @@ struct OnboardingView: View {
     }
 
     var grantedPage: Page? { granted ? page : nil }
+
+    /// His first real command: a task that ended well after he reached the last page (the dry run before it does not count).
+    static func firstSuccess(_ tasks: [TaskRecord], since: Date) -> Bool { tasks.contains { $0.landed && $0.started >= since } }
+
+    /// Told on the last page, before he first talks: this Mac has no Dictation for his language.
+    static func dictationNote(ready: Bool?) -> String? { ready == false ? Talk.noDictation : nil }
+
+    static func openDictationSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") { NSWorkspace.shared.open(url) }
+    }
 
     func next() {
         if let n = Page(rawValue: page.rawValue + 1) { page = n }
@@ -107,7 +122,8 @@ struct OnboardingView: View {
             return Copy(title: "Try a dry run", body: "Freefall looks at your screen and plans its steps. Dry run: it draws where it would act and clicks nothing.",
                         pane: "", waiting: "")
         case .sayHi:
-            return Copy(title: "Say hi", body: "Press \(Freefall.talkShortcut) to talk, press it again to stop.", pane: "", waiting: "")
+            return Copy(title: "Say your first command", body: "Press \(Freefall.talkShortcut), say \u{201C}\(AppState.instantDemoText)\u{201D}, press it again. It needs no model, so it answers at once.",
+                        pane: "", waiting: "")
         }
     }
 
@@ -126,9 +142,7 @@ struct OnboardingView: View {
             tryIt
         } else if page == .sayHi {
             HStack(spacing: 8) {
-                keycap("control", "⌃", lit: state.listening)
-                Text("+").font(T.body).foregroundStyle(P.ink3)
-                keycap(nil, "space", lit: state.listening, wide: true)
+                Keycap(text: Freefall.talkShortcut, lit: state.listening)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Your talk shortcut").font(T.label).foregroundStyle(P.ink)
                     Text("Works in any app. Also shown in the menu bar menu and Settings > Shortcuts.")
@@ -138,9 +152,16 @@ struct OnboardingView: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Your talk shortcut: \(Freefall.talkShortcutWords). Works in any app.")
-            .padding(.bottom, 16)
+            .padding(.bottom, 10)
+            if let note = state.talkError ?? Self.dictationNote(ready: dictationReady) {
+                HStack(spacing: 8) {
+                    Text(note).font(T.callout).foregroundStyle(P.ink2).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    if dictationReady == false { Button("Open Dictation settings") { Self.openDictationSettings() }.buttonStyle(LinkButton()) }
+                }
+                .padding(.bottom, 8)
+            }
             HStack(spacing: 10) {
-                Button(replied ? "Start using Freefall" : "Start using Freefall") {
+                Button("Start using Freefall") {
                     state.onboarded = true
                     finish()
                 }
@@ -254,17 +275,6 @@ struct OnboardingView: View {
         }
     }
 
-    func keycap(_ small: String?, _ main: String, lit: Bool, wide: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if let small { Text(small).font(.system(size: 8)).foregroundStyle(P.ink3) }
-            Text(main).font(.system(size: wide ? 13 : 15, weight: .medium)).foregroundStyle(P.ink)
-        }
-        .padding(.horizontal, 8)
-        .frame(width: wide ? 96 : 50, height: 34, alignment: wide ? .leading : .center)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.keycap).fill(P.surface))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.keycap).stroke(lit ? P.canopy : P.hairlineStrong, lineWidth: lit ? 1.5 : 1))
-    }
-
     // MARK: - Art
 
     struct Chip { let name: String; let x: CGFloat; let y: CGFloat }
@@ -340,7 +350,7 @@ struct OnboardingView: View {
                     }
                     BuddyView(state: .listening, micLevel: 0.4).scaleEffect(2.4)
                     if replied {
-                        Text("Hi. I'm here when you need me.")
+                        Text("Heard you. That is how it works.")
                             .font(T.bubble).foregroundStyle(P.ink)
                             .padding(.vertical, 9).padding(.horizontal, 12)
                             .floatingSurface(Capsule(), material: .regularMaterial)

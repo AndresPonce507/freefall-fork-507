@@ -14,6 +14,8 @@ VALUE_CAP = 190  # the client cuts a value at 200 characters: a value this long 
 PROOF = 0.05  # a click that changed this share of the picture opened or loaded something (a tick box is 0.04%)
 ONE_CLICK = re.compile(r"(?:please\s+)?(?:click|press|tap)\b(.+)", re.IGNORECASE)
 FILLER = frozenset(["on", "the", "a", "an", "button", "link", "tab", "please", "el", "la", "en", "boton"])
+PLACES = frozenset(["first", "second", "third", "fourth", "fifth", "last"])  # a place in a list: Claude chose which one, the name does not say
+KINDS = frozenset(["that", "this", "video", "result", "article", "story", "post"])  # what it is: said, not part of the name
 
 
 BROWSERS = ("safari", "chrome", "firefox", "arc", "edge", "brave", "opera", "vivaldi", "duckduckgo")
@@ -47,12 +49,14 @@ def _token_in(table: ElementTable, field: dict, text: str) -> bool:
                and field["y"] <= t["y"] <= field["y"] + field["h"] for t in table.elements.values())
 
 
-def visibly_nothing(cmd: Command, table: ElementTable, screen_moved: bool) -> str | None:
+def visibly_nothing(cmd: Command, table: ElementTable, screen_moved: bool, into: dict | None = None) -> str | None:
     """Why the list after the step shows `cmd` did nothing, or None (it worked, or cannot be told).
 
     A press: the element reads exactly as before and the screen did not move. Typing into an
-    element: the field is empty or shows other text. A long value is unknown."""
-    el = cmd.args.get("element")
+    element, or into the field the client says a `type` went into (`into`): the field is empty or
+    shows other text, unless the client read it right after the typing and it held the text. A long
+    value, and typing that ends in Return (the field is empty after the send), are unknown."""
+    el = cmd.args.get("element") or (into if cmd.verb == "type" else None)
     now = _again(table, el) if el else None
     if now is None:
         return None
@@ -60,7 +64,7 @@ def visibly_nothing(cmd: Command, table: ElementTable, screen_moved: bool) -> st
         same = all(now.get(k) == el.get(k) for k in ("value", "enabled", "focused"))
         return None if screen_moved or not same else f"{element_text(cmd)} and the screen did not change after {cmd.raw}"
     text, value = cmd.args.get("text", ""), now.get("value", "")
-    if cmd.verb != "el_type" or text.endswith("\n") or len(text) >= VALUE_CAP or len(value) >= VALUE_CAP:
+    if cmd.verb not in ("el_type", "type") or text.endswith("\n") or len(text) >= VALUE_CAP or len(value) >= VALUE_CAP or (into or {}).get("exact") == "yes":
         return None
     if _squash(text) in _squash(value) or _token_in(table, now, text):
         return None
@@ -68,10 +72,12 @@ def visibly_nothing(cmd: Command, table: ElementTable, screen_moved: bool) -> st
 
 
 def one_click(task: str, name: str) -> bool:
-    """True when the request is only to click the thing that was pressed: every word he said is in its name ("click reply say thanks" is more)."""
+    """True when the request is only to click the thing that was pressed: every word he said is in its name ("click reply say thanks" is more).
+    "that first video" is one too: a place and a kind are no part of a name, but the words left must still be."""
     m = ONE_CLICK.fullmatch(task.strip())
     said = set(re.findall(r"\w+", m[1].lower())) - FILLER if m else set()
-    return bool(said) and said <= set(re.findall(r"\w+", name.lower()))
+    named = set(re.findall(r"\w+", name.lower()))
+    return bool(said) and (said <= named or bool(said & PLACES) and said - PLACES - KINDS <= named)
 
 
 class DoneChecks:
@@ -111,7 +117,7 @@ class DoneChecks:
         table = self.elements.for_frame(frame.width, frame.height)
         if table is None or table.frame_seq < frame.seq:
             return None
-        why = visibly_nothing(cmd, table, (self.ring.last_changed_t or sent) > sent)
+        why = visibly_nothing(cmd, table, (self.ring.last_changed_t or sent) > sent, self._typed.into if self._typed else None)
         return why and f"{why} (if that is right, say done again)"
 
     def _one_click_done(self) -> bool:

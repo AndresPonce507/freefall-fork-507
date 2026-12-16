@@ -112,15 +112,18 @@ public struct AXNode: CustomStringConvertible {
         return AXUIElementIsAttributeSettable(element, name as CFString, &settable) == .success && settable.boolValue
     }
 
-    public func perform(_ action: String) -> AXError {
-        AXUIElementSetMessagingTimeout(element, Self.actionTimeout)
+    /// The longer wait lasts for the call only: the reads after it must not wait a second each on a hung app.
+    public func perform(_ action: String, setTimeout: (AXUIElement, Float) -> Void = { AXUIElementSetMessagingTimeout($0, $1) }) -> AXError {
+        setTimeout(element, Self.actionTimeout)
+        defer { setTimeout(element, Self.messagingTimeout) }
         return AXUIElementPerformAction(element, action as CFString)
     }
 
     /// A write is queued in the app even when its reply is late, so the wait matches an action's.
     @discardableResult
-    public func set(_ name: String, _ value: CFTypeRef) -> Bool {
-        AXUIElementSetMessagingTimeout(element, Self.actionTimeout)
+    public func set(_ name: String, _ value: CFTypeRef, setTimeout: (AXUIElement, Float) -> Void = { AXUIElementSetMessagingTimeout($0, $1) }) -> Bool {
+        setTimeout(element, Self.actionTimeout)
+        defer { setTimeout(element, Self.messagingTimeout) }
         return AXUIElementSetAttributeValue(element, name as CFString, value) == .success
     }
 
@@ -179,12 +182,14 @@ public struct AXNode: CustomStringConvertible {
     /// subrole AXSecureTextField). Its value is never read back or reported.
     public var isSecure: Bool { AXSearch.isSecure(role: role, subrole: subrole) }
 
+    /// One batch read, so a hung app costs one short wait and not ten.
     public var summary: [String: String] {
-        var d = ["role": role]
-        if !title.isEmpty { d["title"] = title }
-        if !identifier.isEmpty { d["id"] = identifier }
-        if !label.isEmpty { d["label"] = label }
-        if !isSecure, let v = value, !v.isEmpty { d["value"] = String(v.prefix(200)) }
+        let r = AXReading<AXNode>(values: AXBatch.read(element) ?? [], node: { _ in nil })
+        var d = ["role": r.role]
+        if !r.title.isEmpty { d["title"] = r.title }
+        if !r.identifier.isEmpty { d["id"] = r.identifier }
+        if !r.label.isEmpty { d["label"] = r.label }
+        if !AXSearch.isSecure(role: r.role, subrole: r.subrole), !r.value.isEmpty { d["value"] = String(r.value.prefix(200)) }
         return d
     }
 

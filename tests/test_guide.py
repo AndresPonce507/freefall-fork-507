@@ -292,14 +292,11 @@ def test_guide_refuses_open_lines_from_act():
     asyncio.run(run())
 
 
-def test_confirmations_off_cannot_let_guide_act():
-    """A Background-default session switched to Guide, with confirmations
-    off and whole-screen capture: acting lines are still refused before the
-    safety gate, and nothing reaches the client."""
+def test_a_background_session_switched_to_guide_cannot_act():
+    """Whole-screen capture: acting lines are refused before the safety gate, and nothing reaches the client."""
     async def run():
         async with client(mode="background", target=None, modes=["dry-run", "background", "drive", "guide"]) as (ws, s):
             assert s.mode == "background" and s.capture_mode == "screen"
-            s.confirmations = False
             await s.call("set_mode", mode="guide")
             for line in ("click 10 10", "press cmd+delete", 'type "hi"'):
                 out = await s.call("act", lines=[line])

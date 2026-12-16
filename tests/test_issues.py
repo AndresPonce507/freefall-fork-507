@@ -276,3 +276,35 @@ def test_a_hard_link_at_the_list_path_is_not_written_through(tmp_path):
     with pytest.raises(OSError):  # the engine's observer swallows it: the line is lost, the other file is not touched
         issues.write(path, {"at": "a", "kind": "slow", "why": "w"})
     assert victim.read_text() == "export PATH=/usr/bin\n"
+
+
+def test_a_stale_click_that_a_later_turn_repaired_is_listed_once(tmp_path, capsys):
+    t = tele(tmp_path)
+    task(t, "Task: Close the tab\nFront app: Notes", 5)
+    t.event("interrupt", reason=issues.STALE)
+    t.event("turn", turn=2, context="Task: Close the tab\nFront app: Notes", elements=5)  # repaired: no problem of its own, but the list says it once
+    t.event("run_done", status="done", summary="Closed it.")
+    [p] = listed(capsys)
+    assert p["kind"] == "stale_retry" and p["asked"] == "Close the tab"
+
+
+def test_a_dictated_message_keeps_no_words_on_disk(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(issues, "REPEAT_S", 0)
+    for n, said in enumerate(("text Maria I am running late", "whatsapp Juan llego tarde", "change running late to stuck in traffic")):
+        t = tele(tmp_path, f"s_{n}")
+        task(t, f"Task: {said}\nFront app: WhatsApp")
+        t.event("interrupt", reason=f"press #{n} failed (element #{n} is gone); the rest of that turn did not run.")
+    rows = listed(capsys)
+    assert [o["asked"] for p in rows for o in p["occurrences"]] == ["he dictated text"] * 3
+    kept = "".join(f.read_text() for f in [issues.default_path(), *(tmp_path / "runs").glob("*.jsonl")])
+    assert not [w for w in ("running late", "llego tarde", "Maria", "Juan", "stuck in traffic") if w in kept]
+
+
+def test_an_ordinary_command_keeps_its_words_in_the_list(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(issues, "REPEAT_S", 0)
+    said = ("delete this email", "go to whatsapp web", "open Jarvis mac book session", "open WhatsApp and Messages")
+    for n, words in enumerate(said):
+        t = tele(tmp_path, f"s_{n}")
+        task(t, f"Task: {words}\nFront app: Mail")
+        t.event("interrupt", reason=f"press #{n} failed (element #{n} is gone); the rest of that turn did not run.")
+    assert [o["asked"] for p in listed(capsys) for o in p["occurrences"]] == list(said)

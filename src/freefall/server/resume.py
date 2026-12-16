@@ -27,16 +27,17 @@ GO_ON = "He asked you to go on with this task; the steps already done are listed
 WAITS = "Paused. Say continue to go on."  # also the label: the Mac shows at most 40 characters
 NOTHING = {"go on": "There is nothing to continue.", "again": "There is nothing to try again."}
 PHRASES = {
-    "go on": re.compile(r"continue|go on|carry on|keep going|sigue|contin[uú]a", re.IGNORECASE),
+    "go on": re.compile(r"continue|resume|go on|carry on|keep going|sigue|contin[uú]a|reanuda", re.IGNORECASE),
     "again": re.compile(r"try again|retry|do it again|otra vez|int[eé]ntalo de nuevo", re.IGNORECASE),
 }
 DONE = re.compile(r"(.+) \(ok(?:,[^)]*)?\)")  # a confirmed line that ran
+FILLERS = {"okay", "ok", "please", "just", "now", "so", "hey", "freefall", "por", "favor", "ya", "pues"}  # around "continue": "okay continue", "please resume"
 NOT_STEPS = {"say", "note", "inspect", "done", "task", "point"}
 
 
 def kind(text: str) -> str | None:
     """"go on" or "again" when his whole sentence is one of the phrases, else None."""
-    said = " ".join(re.sub(r"[.!?¡¿,]", " ", text).split())
+    said = " ".join(w for w in re.sub(r"[.!?¡¿,]", " ", text).split() if w.lower() not in FILLERS)
     return next((k for k, p in PHRASES.items() if p.fullmatch(said)), None)
 
 

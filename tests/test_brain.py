@@ -77,14 +77,14 @@ def test_cancelled_run_releases_held_input():
 
 
 def test_context_carries_held_modifiers_and_confirmed_commands():
-    scripts = ["hold shift\nclick 5 5\n", 'release shift\ndone "ok"\n']
+    scripts = ['hold shift\ntype "hi"\n', 'release shift\ndone "ok"\n']
     brain, provider, backend, _ = make(scripts)
     result = asyncio.run(brain.run("select things"))
     assert result.status == "done" and result.turns == 2
     second_ctx = provider.calls[1]["messages"][1].content
     assert "Held modifiers: shift" in second_ctx
     # Held keys no longer need a confirmation: only sends, deletes, payments, credentials do.
-    assert "click 5 5 (ok, simulated" in second_ctx and "would ask user" not in second_ctx
+    assert 'type "hi" (ok, simulated' in second_ctx and "would ask user" not in second_ctx
     assert "Mode: dry-run" in second_ctx
     assert brain.executor.held.describe() == "none"
 

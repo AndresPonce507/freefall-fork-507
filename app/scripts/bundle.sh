@@ -1,15 +1,16 @@
 #!/bin/sh
 # Build Freefall.app and FixtureApp.app into app/build/.
 #
-#   scripts/bundle.sh                  release build, ad-hoc signature
+#   scripts/bundle.sh                  release build, stable local identity if its keychain exists, else ad-hoc
 #   FREEFALL_CONFIG=debug scripts/bundle.sh debug build (faster, smaller disk use)
 #   FREEFALL_SIGN_ID="Developer ID Application: Name (TEAMID)" scripts/bundle.sh
 #                                      Developer ID signature with hardened runtime
 #                                      and a secure timestamp (ready to notarize)
-#   FREEFALL_LOCAL_SIGN=1 scripts/bundle.sh
-#                                      stable self-signed identity from
-#                                      local-identity.sh, so macOS keeps the app's
-#                                      privacy permissions across rebuilds (this Mac only)
+#   FREEFALL_LOCAL_SIGN=0 scripts/bundle.sh
+#                                      ad-hoc signature even when the local identity exists
+#                                      (by default, once its keychain exists, the stable
+#                                      identity from local-identity.sh keeps macOS privacy
+#                                      permissions across rebuilds; this Mac only)
 #
 # Notarization is a separate, manual step (xcrun notarytool); this script never
 # uploads anything.
@@ -22,10 +23,13 @@ OUT="build"
 # A secure timestamp needs a certificate Apple's timestamp server accepts; a local one has none.
 TIMESTAMP="--timestamp"
 SIGN_KC=""
-if [ -z "$SIGN_ID" ] && [ "${FREEFALL_LOCAL_SIGN:-0}" = 1 ]; then
+LOCAL_KC="$HOME/Library/Keychains/freefall-signing.keychain-db"
+LOCAL_SIGN="${FREEFALL_LOCAL_SIGN:-}"
+if [ -z "$LOCAL_SIGN" ] && [ -f "$LOCAL_KC" ]; then LOCAL_SIGN=1; fi
+if [ -z "$SIGN_ID" ] && [ "$LOCAL_SIGN" = 1 ]; then
   SIGN_ID="$(scripts/local-identity.sh)"
   TIMESTAMP="--timestamp=none"
-  SIGN_KC="$HOME/Library/Keychains/freefall-signing.keychain-db"
+  SIGN_KC="$LOCAL_KC"
   # codesign only finds identities on the user's keychain search list, so add
   # the signing keychain while this script runs and put the list back after.
   OLD_KCS="$(security list-keychains -d user)"

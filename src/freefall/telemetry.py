@@ -36,11 +36,14 @@ class Telemetry:
         self._clean = records.Cleaner()
         if enabled:
             d = Path(runs_dir)
-            # Typed text lands here: a new runs dir and every log are owner-only.
-            # An existing dir keeps the mode its owner gave it.
-            d.mkdir(mode=0o700, parents=True, exist_ok=True)
-            self.path = d / f"{self.session_id}.jsonl"
-            fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+            try:  # a full disk at the start means no log, not no session
+                # Typed text lands here: a new runs dir and every log are owner-only.
+                # An existing dir keeps the mode its owner gave it.
+                d.mkdir(mode=0o700, parents=True, exist_ok=True)
+                self.path = d / f"{self.session_id}.jsonl"
+                fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+            except OSError:
+                return
             self._fh = os.fdopen(fd, "a", encoding="utf-8")
             with contextlib.suppress(OSError):
                 fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)  # says "in use" to the cleaning of old records (records.py)
@@ -56,8 +59,13 @@ class Telemetry:
             kept = self._clean.event(rec)
         except Exception:  # noqa: BLE001  a cleaning that fails keeps no words at all
             kept = records.blank(rec)
-        self._fh.write(json.dumps(kept, default=str) + "\n")
-        self._fh.flush()
+        try:
+            self._fh.write(json.dumps(kept, default=str) + "\n")
+            self._fh.flush()
+        except OSError:  # a full disk loses log lines, never the task
+            self.close()
+        except (TypeError, ValueError):
+            pass
 
     def frame(self, f: Frame) -> None:
         """A frame whose changed boxes just arrived: only how much changed is kept (truth.py)."""
@@ -71,7 +79,8 @@ class Telemetry:
 
     def close(self) -> None:
         if self._fh:
-            self._fh.close()
+            with contextlib.suppress(OSError):  # closing writes what is left: on a full disk that fails too
+                self._fh.close()
             self._fh = None
 
 

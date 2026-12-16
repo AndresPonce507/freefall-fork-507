@@ -73,6 +73,13 @@ import Testing
         }
     }
 
+    @Test func aBareVerbAndThatEndsInOneSecondNotThree() {
+        for words in ["click that", "open that", "Close that", "copy that", "click on that", "delete them", "click the button that"] {
+            let plain = words != "click the button that"
+            #expect(plain ? endsAt(words, after: 1.1) && !endsAt(words, after: 1.0) : !endsAt(words, after: 2.9), "\(words)")
+        }
+    }
+
     @Test func stopWordsEndAtOnce() {
         for words in ["stop", "No", "para", "cancela", "never mind", "stop please", "alto", "ya basta", "Déjalo", "cancela eso", "wait a second", "Don’t send it", "that’s enough"] { #expect(endsAt(words, after: 0.5) && UtteranceText.isStop(words), "\(words)") }
     }

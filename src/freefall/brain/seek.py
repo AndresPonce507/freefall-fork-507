@@ -16,6 +16,7 @@ from ..elements import ElementStore, ElementTable
 FIND_S = 8.0  # how long a find may scroll
 MAX_WAIT_S = 60  # the default and the most a wait may last
 STEP_S = 0.6  # no new list this long after a scroll: scroll again
+IDLE_SCROLLS = 3  # scrolls that bring no new list: the list has ended, the name is not on it
 POLL_S = 0.02  # how often a look checks the list and the stop
 SCROLL_PX = 300  # less than a page, so no row is skipped
 VERBS = {"find", "wait_for"}
@@ -61,15 +62,18 @@ async def look(store: ElementStore, text: str, *, end: float, stopped: Callable[
     """True when `text` shows on a list before loop time `end`; False when time ran out or a stop came first.
     With `scroll`, each new list that does not show it is scrolled once more."""
     loop = asyncio.get_running_loop()
-    seen, scroll_at = None, 0.0
+    seen, scroll_at, idle = None, 0.0, 0
     while not stopped() and (now := loop.time()) < end:
         table = store.latest
         if table is not None and table is not seen:
-            seen, scroll_at = table, now
+            seen, scroll_at, idle = table, now, 0
             if shows(table, text):
                 return True
         if scroll is not None and now >= scroll_at:
+            if idle == IDLE_SCROLLS:
+                return False
             await scroll()
+            idle += 1
             scroll_at = loop.time() + STEP_S
         await asyncio.sleep(POLL_S)
     return False

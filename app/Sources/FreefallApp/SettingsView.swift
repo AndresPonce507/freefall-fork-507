@@ -67,16 +67,6 @@ struct SettingsView: View {
                 LabeledContent("Input mode") {
                     ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent).frame(width: 320)
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text("Speed")
-                        Spacer()
-                        Text("Careful").font(T.caption).foregroundStyle(P.ink3)
-                        Slider(value: $state.speed, in: 0...1, step: 0.5).frame(width: 150)
-                        Text("Fast").font(T.caption).foregroundStyle(P.ink3)
-                    }
-                    Text("Careful waits for the screen to settle after every step.").font(T.callout).foregroundStyle(P.ink2)
-                }
                 Toggle("Turn my pointer into the Freefall icon while it's on", isOn: $state.pointerIcon)
             }
             safetySection
@@ -86,11 +76,9 @@ struct SettingsView: View {
 
     var safetySection: some View {
         Section(header: FormHeader("Safety")) {
-            Toggle(isOn: $state.confirmRisky) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Ask before sending, deleting, paying or entering a password")
-                    Text("Everything else runs without asking. Off: Freefall never asks.").font(T.callout).foregroundStyle(P.ink2)
-                }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Freefall always asks before sending, deleting, paying or entering a password")
+                Text("Everything else runs without asking. This cannot be turned off.").font(T.callout).foregroundStyle(P.ink2)
             }
             Toggle(isOn: $state.driveConsent) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -179,7 +167,7 @@ struct SettingsView: View {
                 }
                 Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
                 Text(state.captureMode == .screen
-                     ? "Every window on the display you are using streams to the model while Freefall runs, plus your voice and the text of the app you are using."
+                     ? "Every window on the display you are using streams to the model while Freefall runs, plus the words you say and the text of the app you are using."
                      : "Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
@@ -228,7 +216,8 @@ struct SettingsView: View {
             Section(header: FormHeader("Keys")) {
                 LabeledContent("Talk") { Keycap(text: Freefall.talkShortcut) }
                 LabeledContent("Stop everything") { Keycap(text: "Esc Esc") }
-                LabeledContent("Confirm / cancel") { HStack { Keycap(text: "Return"); Keycap(text: "Esc") } }
+                LabeledContent("Cancel a question") { Keycap(text: "Esc") }
+                LabeledContent("Say yes") { Text("Click Yes on the question").foregroundStyle(P.ink2) }
             }
         }
     }
@@ -237,6 +226,11 @@ struct SettingsView: View {
         Form {
             Section(header: FormHeader("Voice")) {
                 LabeledContent("Microphone") { Text("System default").foregroundStyle(P.ink2) }
+                Picker("Language I speak", selection: $state.earLanguage) {
+                    Text("Same as this Mac").tag("")
+                    Text("English").tag("en-US")
+                    Text("Spanish").tag("es-MX")
+                }
                 Text("The microphone is open from one press of \(Freefall.talkShortcut) to the next. This Mac turns your words into text.").font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Spoken replies")) {

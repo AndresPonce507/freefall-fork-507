@@ -76,6 +76,13 @@ import Testing
         #expect(!ElementOrdering.sameTable(all, few))
     }
 
+    @Test func aTabInTheToolbarIsKeptWhenTheListIsFull() {
+        var tab = entry("AXTab", 0, 0, actionable: true, ref: 1)
+        tab.inMain = false
+        let items = [tab] + (2...4).map { entry("AXButton", 0, $0 * 10, actionable: true, ref: $0) }
+        #expect(ElementOrdering.numbered(items, limit: 2).0.map(\.ref).contains(1))
+    }
+
     @Test func aClickOnAHalfScrolledRowGoesToTheMiddleOfWhatHeSees() throws {
         let listed = snap("AXRow", name: "edge", f: [0, 40, 300, 30])
         var seen = listed

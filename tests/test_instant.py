@@ -77,6 +77,18 @@ def test_spoken_punctuation_is_typed_as_the_mark():
     assert instant.match("type hello new line bye") is None  # a typed line break would send; the model presses Return
 
 
+def test_dictated_text_is_typed_on_the_mac_and_his_self_corrections_are_applied():
+    assert instant.match("type thanks for the update on friday").kind == "type"  # a preposition is ordinary text
+    assert instant.match("type book a flight to Panama then open Safari") is None  # "then" is a task for the model
+    assert instant.match("type see you Friday no wait Saturday").text == "see you Saturday"  # his last word wins
+    for said in ("see you Friday at noon no wait Saturday", "buy 2 apples no wait 3", "send John the report no I meant Mary"):
+        assert instant.match("type " + said) is None, said  # a one-word fix of another kind of word is Claude's to place
+    assert instant.match("running late sorry Ana") is None  # "sorry" is ordinary; never rewritten here
+    for said in ("write hello to Ana", "escribe hola a Ana", "write to Ana that I am late", "write Ana a message", "write good luck to my boss"):
+        assert instant.match(said) is None, said  # for a person: Claude opens the chat first
+    assert instant.plan(instant.match("type hello scratch that"), 100, 100) == []  # cancelled: nothing typed
+
+
 def test_a_web_address_is_opened_by_the_mac_alone_in_the_browser_he_names():
     site = ['open "https://bloomberg.com"']
     for text in ("go to bloomberg.com", "open bloomberg.com", "OK go to bloomberg dot com", "bloomberg.com", "visit bloomberg.com please"):
@@ -136,23 +148,35 @@ def test_again_and_a_little_more_only_within_15_s_of_a_scroll():
     last = (100.0, 0, 360)
     again = instant.match("again", last_scroll=last, now=114.9)
     assert again.kind == "repeat" and again.scale == 1.0
-    more = instant.match("a little more", last_scroll=last, now=101)
-    assert more.kind == "repeat" and more.scale == 0.5
-    assert instant.plan(more, 200, 100) == ["scroll 100 50 0 180"]
+    less = instant.match("a little less", last_scroll=last, now=101)
+    assert less.kind == "repeat" and less.scale == 0.5
+    assert instant.plan(less, 200, 100) == ["scroll 100 50 0 180"]
     assert instant.plan(again, 200, 100) == ["scroll 100 50 0 360"]
     assert instant.match("again", last_scroll=last, now=115.1) is None
     assert instant.match("keep going", last_scroll=(0, 0, -120), now=3).dy == -120
     # Half of a one-line scroll is still one line, same direction.
-    assert instant.plan(instant.match("a bit more", last_scroll=(0, 0, -40), now=1), 10, 10) == ["scroll 5 5 0 -40"]
+    assert instant.plan(instant.match("a bit less", last_scroll=(0, 0, -40), now=1), 10, 10) == ["scroll 5 5 0 -40"]
 
 
 def test_a_little_is_a_small_scroll():
     def lines(text, last=None):
         return instant.plan(instant.match(text, last_scroll=last, now=101), 640, 400)
 
-    assert [lines(said, (100.0, 0, 240)) for said in ("a little more", "a bit more", "un poco más", "scroll down a little more")] == [["scroll 320 200 0 120"]] * 4
+    assert [lines(said, (100.0, 0, 240)) for said in ("a little more", "a bit more", "un poco más", "scroll down a little more")] == [["scroll 320 200 0 240"]] * 4
     assert [lines("scroll down a little"), lines("scroll down a little more")] == [["scroll 320 200 0 240"]] * 2  # with nothing before it to go on from
-    assert lines("scroll down a little bit scroll down a little more") == ["scroll 320 200 0 240", "scroll 320 200 0 120"]  # twice in one breath
+    assert lines("scroll down a little bit scroll down a little more") == ["scroll 320 200 0 240", "scroll 320 200 0 240"]  # twice in one breath
+
+
+def test_a_little_more_is_the_same_small_step_every_time():
+    """Real use 2: 240, 400, 200, 100 px; each "a little more" took half of the one before."""
+    def next_step(said, last):
+        (line,) = instant.plan(instant.match(said, last_scroll=last, now=101), 640, 400)
+        return int(line.split()[-1])
+
+    for last, step in (((100.0, 0, 240), 240), ((100.0, 0, 400), 240), ((100.0, 0, -960), -240)):
+        steps = [next_step("Scroll down a little more" if step > 0 else "a little more", last)]
+        steps += [next_step("a little more", (100.0, 0, steps[-1])) for _ in range(3)]
+        assert steps == [step] * 4, steps
 
 
 def test_plan_lines_parse_and_pass_through_the_gate():

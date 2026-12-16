@@ -264,6 +264,22 @@ def test_silence_death_offline_signed_out_and_a_limit_each_end_in_one_plain_sent
         assert not [p for p in claude.started() if alive(p)] and not set(claude.started()) & trusted_bin._LIVE_PIDS, mode  # none left running or listed
 
 
+def test_a_blip_that_heals_finishes_the_answer_and_the_sentences_say_what_still_works(claude, monkeypatch):
+    monkeypatch.setattr(claude_cli, "RETRY_S", 0.3)
+    claude.mode("blip")
+
+    async def body(pool):
+        pool.start()
+        got = []
+        async for c in pool.ask("go"):
+            got.append(c)
+            if len(got) == 8:  # the stream ran past the wait after one retry
+                return got
+
+    assert len(with_pool(claude, body)) == 8
+    assert all("Open, scroll, go to and type still work." in s for s in (claude_cli._OFFLINE, claude_cli._LIMIT))
+
+
 def test_claude_children_killed_on_exit(tmp_path):
     sleeper = subprocess.Popen(["sleep", "60"], env={"PATH": "/bin:/usr/bin"})
     script = ("import sys, types; sys.modules['freefall.providers.chatgpt'] = None\n"  # no Codex module around

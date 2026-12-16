@@ -46,6 +46,7 @@ SCRIPTS = {
                "go", d("press x\n"), block("content_block_stop"), RESULT],  # a block that ends mid-line, then a second block
     "gated": [INIT, "go", d("press cmd"), "go2", d("+s\n"), RESULT],  # a healthy process, a slow server
     "retry-offline": [INIT, *retry(None, 1), "sleep"], "retry-offline-2": [INIT, *retry(None, 2), "sleep"],
+    "blip": [INIT, *retry(None, 1), "drip"],  # one retry with no status, then the stream goes on
     "retry-401": [INIT, *retry(401, 2), "sleep"], "retry-429": [INIT, *retry(429, 1), "sleep"], "renew-401": [INIT, *retry(401, 1), *TEXT],
     **{m: [{**INIT, **kw}, d(EVIL)] for m, kw in {
         "tool-init": {"tools": ["Bash"]}, "mcp-init": {"mcp_servers": [{}]}, "key-init": {"apiKeySource": "ANTHROPIC_API_KEY"},

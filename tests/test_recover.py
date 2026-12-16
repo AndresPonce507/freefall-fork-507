@@ -45,4 +45,4 @@ def test_a_no_from_him_ends_the_task_even_after_a_failure(monkeypatch):
         await fail(ws, c)
         await send(ws, "confirm.reply", confirm_id=(await until(ws, "confirm.request"))["confirm_id"], approved=False)
         await until(ws, "task.updated", state="stopped")
-    assert len(play(monkeypatch, ["click 2 3\n", DELETE + "\n", 'done "ok"'], steps, "background")) == 2
+    assert len(play(monkeypatch, ["press down\n", DELETE + "\n", 'done "ok"'], steps, "background")) == 2

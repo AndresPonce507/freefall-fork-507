@@ -4,8 +4,8 @@ import Foundation
 /// Cheap change detection for screen frames: a dense 256 x 160 luma sample
 /// grid per frame (one point every ~5 px of a 1280 px frame); a frame counts
 /// as changed when any point moves by more than `threshold`. Returns the
-/// changed region in frame pixels. Pure, unit tested. When the drawn pointer
-/// moved, differences around its old and new spot are not a change.
+/// changed region in frame pixels. Pure, unit tested. The stream draws no
+/// pointer (`showsCursor` is off), so a mouse move is never a change.
 ///
 /// The grid used to be 32 x 20 with four points per cell, which missed small
 /// changes such as a few typed characters or a label update. ScreenCaptureKit
@@ -16,8 +16,6 @@ public struct FrameGate {
     public static let maxBoxes = 4
     public var threshold: Int
     public private(set) var last: [UInt8]?
-    private var lastPointer: CGPoint?
-    private var seenPointer: CGPoint?  // pointer in the frame fed just before
     public private(set) var boxes: [[Int]] = []
 
     public init(threshold: Int = 6) { self.threshold = threshold }
@@ -38,27 +36,19 @@ public struct FrameGate {
         return out
     }
 
-    /// Feed a grid (and the pointer in frame pixels, when it is on the frame); returns nil when
-    /// unchanged, else the changed rect `[x, y, w, h]` in a `width` x `height` frame. `boxes` then
-    /// holds up to `maxBoxes` rects that cover every change, so a clock and a caret far apart are not one big area.
-    public mutating func feed(_ grid: [UInt8], width: Int, height: Int, pointer: CGPoint? = nil) -> [Int]? {
-        let moving = pointer != seenPointer
-        seenPointer = pointer
+    /// Feed a grid; returns nil when unchanged, else the changed rect `[x, y, w, h]` in a `width` x `height` frame.
+    /// `boxes` then holds up to `maxBoxes` rects that cover every change, so a clock and a caret far apart are not one big area.
+    public mutating func feed(_ grid: [UInt8], width: Int, height: Int) -> [Int]? {
         guard let prev = last, prev.count == grid.count else {
             last = grid
-            lastPointer = pointer
             boxes = [[0, 0, width, height]]
             return boxes[0]
         }
-        let skip = moving ? Self.pointerCells(lastPointer, pointer, width: width, height: height) : []
-        let hidden = { (i: Int) in skip.contains { $0.c.contains(i % Self.cols) && $0.r.contains(i / Self.cols) } }
-        let hits = (0..<grid.count).filter { abs(Int(grid[$0]) - Int(prev[$0])) > threshold && !hidden($0) }
+        let hits = (0..<grid.count).filter { abs(Int(grid[$0]) - Int(prev[$0])) > threshold }
         guard !hits.isEmpty else { boxes = []; return nil }
         // Keep the baseline until a change is reported so successive small
         // updates can accumulate instead of disappearing into heartbeats.
-        // Cells under the moving pointer keep their old value, so a real change there shows once it moves on.
-        last = skip.isEmpty ? grid : grid.indices.map { hidden($0) ? prev[$0] : grid[$0] }
-        lastPointer = pointer
+        last = grid
         let found = Self.clusters(of: hits)
         let cw = Double(width) / Double(Self.cols), rh = Double(height) / Double(Self.rows)
         boxes = Self.capped(found).map { $0.rect(cw, rh) }
@@ -111,21 +101,8 @@ public struct FrameGate {
         return boxes
     }
 
-    /// Grid cells around the old and new pointer spots, while the pointer is moving (a pointer that stopped hides nothing).
-    private static func pointerCells(_ old: CGPoint?, _ new: CGPoint?, width: Int, height: Int) -> [(c: ClosedRange<Int>, r: ClosedRange<Int>)] {
-        guard let old, let new, old != new else { return [] }
-        func cells(_ lo: Double, _ hi: Double, _ n: Int, _ size: Int) -> ClosedRange<Int> {
-            max(0, min(n - 1, Int(lo) * n / size))...max(0, min(n - 1, Int(hi) * n / size))
-        }
-        return [old, new].map { p in
-            (cells(p.x - 20, p.x + 44, cols, width), cells(p.y - 20, p.y + 44, rows, height))
-        }
-    }
-
     public mutating func reset() {
         last = nil
-        lastPointer = nil
-        seenPointer = nil
         boxes = []
     }
 }

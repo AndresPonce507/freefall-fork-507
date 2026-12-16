@@ -5,7 +5,7 @@ import SwiftUI
 
 /// State of the companion and everything around it (the top-centre icon with its
 /// word, sentence and question, ink). Positions are Quartz global points. Advanced by
-/// `OverlayController` while `isMoving`; views read `pose` and the published fields.
+/// `OverlayController` while `animating`, and once at each `nextDeadline`; views read `pose` and the published fields.
 public final class BuddyModel: ObservableObject {
     public struct Pose: Equatable {
         public var tip: CGPoint = .zero
@@ -33,6 +33,8 @@ public final class BuddyModel: ObservableObject {
             if style == .notice { return 1.2 }
             return (style == .say ? min(0.9, 0.022 * Double(text.count)) : 0) + 3 + 0.04 * Double(text.split(separator: " ").count)
         }
+        /// When it begins to fade.
+        public var fadeStart: Double { start + hold }
         public func expired(at time: Double) -> Bool { time > start + hold + Theme.Duration.slow }
         public func opacity(at time: Double) -> Double { max(0, min(1, 1 - (time - start - hold) / Theme.Duration.slow)) }
     }
@@ -159,12 +161,18 @@ public final class BuddyModel: ObservableObject {
 
     public static var now: Double { CACurrentMediaTime() }
 
-    /// True while something on screen still changes; the overlay's timer runs only then.
-    var isMoving: Bool {
-        springing || flight != nil || !landing.isEmpty || holdUntil != nil || errorStart != nil
-            || stateReset != nil || burstStart != nil || ripple != nil || bubble != nil || confirm != nil
-            || !ink.isEmpty || abs(micLevel - rawLevel) > 0.002 || state == .thinking
-            || (state == .listening && Self.now - lastSound < 2)
+    /// True while something on screen changes from frame to frame; the overlay steps at 60 Hz only then.
+    func animating(at t: Double) -> Bool {
+        let shaking = !Theme.Motion.reduce && errorStart.map { t - $0 < 0.4 } == true
+        let fading = (bubble.map { t >= $0.fadeStart } ?? false) || ink.contains { t >= $0.until - $0.fade }
+        return springing || flight != nil || burstStart != nil || ripple != nil || confirm != nil
+            || shaking || pose.shake != 0 || fading || abs(micLevel - rawLevel) > 0.002
+            || (state == .thinking && !Theme.Motion.reduce) || (state == .listening && t - lastSound < 2)
+    }
+
+    /// The next moment a step is owed while nothing animates before it: a hold or reset ending, a landing, a fade starting.
+    var nextDeadline: Double? {
+        ([holdUntil, stateReset, bubble?.fadeStart].compactMap { $0 } + landing.map(\.0) + ink.map { $0.until - $0.fade }).min()
     }
 
     // MARK: - Commands from the session
@@ -358,8 +366,8 @@ public final class BuddyModel: ObservableObject {
         expireTimers(t)
         runCountdown(dt: dt, at: t)
         repairSight(dt: dt)
-        // Time only moves while something does, so a still companion publishes nothing.
-        if isMoving { p.time = t }
+        // Time only moves while something animates, so a still companion publishes nothing.
+        if animating(at: t) { p.time = t }
         if p != pose { pose = p }
         if flight == nil, landing.isEmpty { glideToAim() }  // an aim that came during a flight
     }
@@ -368,15 +376,16 @@ public final class BuddyModel: ObservableObject {
         // 40 ms attack, 180 ms release
         let tau = rawLevel > micLevel ? 0.04 : 0.18
         let lv = micLevel + (rawLevel - micLevel) * (1 - exp(-dt / tau))
-        if abs(lv - micLevel) > 0.002 { micLevel = lv }
+        // a step too small to show snaps to the target, or the gap never closes and the timer never rests
+        let next = abs(lv - micLevel) <= 0.002 ? rawLevel : lv
+        if next != micLevel { micLevel = next }
     }
 
     /// The tip: along the flight, or the spring toward the pointer (settles exactly on it).
     private func moveTip(_ p: inout Pose, pointer: CGPoint, t: Double, dt: Double) {
         springing = false
-        if !companion {
-            p.tip = pointer
-        } else if let f = flight {
+        guard companion else { return }  // nothing draws the tip, so a moved pointer must not republish the overlay
+        if let f = flight {
             let pz = f.pose(at: t)
             p.tip = pz.point
             p.tilt = pz.tilt

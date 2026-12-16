@@ -13,6 +13,7 @@ from ..commands import Command
 from ..elements import ACTIONABLE, TEXT_ROLES, ElementTable
 from .offline import (
     BROWSERS,
+    CODE,
     LABELS,
     Verdict,
     _ask,
@@ -38,7 +39,6 @@ SAFE = frozenset({"mail", "notes", "textedit", "pages", "numbers", "keynote", "p
 CALLS = ("facetime", "zoom", "teams", "webex")
 CALL_TITLE = re.compile(r"\bgoogle meet\b|\bmeet\W+[a-z]{3}-[a-z]{4}-[a-z]{3}\b|\bzoom meeting\b|\bmicrosoft teams\b|\bwebex\b", re.IGNORECASE)
 CALL_WORDS = re.compile(r"\b(call|llamada|videollamada)\b", re.IGNORECASE)
-CODE = frozenset({"code", "visualstudiocode", "vscode", "codeinsiders", "cursor", "vscodium"})  # a terminal inside: the editor's tab is not it
 TEXTY = ("claude", "chatgpt", "messages", "whatsapp", "telegram", "discord")
 EDITED = re.compile(r"(?:^|\s[-–—]\s)(?:edited|editado)(?:\s[-–—]\s.*)?$|^\s*[*•●]|[*•●]\s*$", re.IGNORECASE)
 ADDRESSES = frozenset({"address", "url", "direccion"})

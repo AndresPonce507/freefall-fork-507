@@ -4,7 +4,10 @@ No model and no process: `ask` is a fake whose turns stream what the test lets t
 """
 import asyncio
 
+import pytest
+
 from freefall.elements import ElementTable
+from freefall.providers.base import Ended
 from freefall.server.early import EarlyStart, FirstAnswer, Started, words
 from freefall.types import Frame
 
@@ -59,6 +62,52 @@ def test_a_partial_of_three_words_starts_one_request_and_the_last_words_follow_t
         assert list(ask.turns) == ["reply to this"]
         await asyncio.sleep(0.12)
         assert list(ask.turns) == ["reply to this", "reply to this email to bob"]
+
+    asyncio.run(run())
+
+
+def test_an_ask_right_after_another_starts_with_no_fixed_wait():
+    async def run():
+        ask = Asker()
+        early = EarlyStart(ask, safe=lambda _: True)
+        early.hear("reply to this")
+        early.hear("reply to this email")  # right after a request: still no timer
+        await settle()
+        assert list(ask.turns) == ["reply to this", "reply to this email"]
+
+    asyncio.run(run())
+
+
+def test_a_limit_that_ends_a_held_ask_stops_later_asks_and_ends_the_request():
+    class Limit(Turn):
+        async def _run(self):
+            raise Ended("limit")
+            yield ""
+
+    class Real:
+        calls = 0
+
+        async def stream(self, *_, **__):
+            self.calls += 1
+            yield "real\n"
+
+    async def run():
+        asked, real = [], Real()
+
+        def ask(text):
+            asked.append(text)
+            return Started(text, FRAME, None, Limit(""))
+
+        early = EarlyStart(ask, safe=lambda _: True)
+        early.hear("reply to this")
+        await settle()
+        early.hear("reply to this email")
+        await settle()
+        started = early.take("reply to this email")
+        assert asked == ["reply to this"] and started is not None
+        with pytest.raises(Ended):
+            [c async for c in FirstAnswer(started, real).stream([])]
+        assert real.calls == 0
 
     asyncio.run(run())
 

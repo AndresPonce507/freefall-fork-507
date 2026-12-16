@@ -47,6 +47,13 @@ def test_a_name_that_never_shows_ends_at_the_time_limit_and_claude_is_told(monke
     assert 'find "Nowhere" did not find it' in told and 'find "Nowhere" (not found)' in told
 
 
+def test_a_miss_on_a_list_that_stops_changing_gives_up_after_three_scrolls():
+    brain, sink, _ = make(['find "Nowhere"\npress "Nowhere"\n', "done\n"], rows("Bob"))
+    asyncio.run(brain.run("find it"))
+    assert [c for c in sink.seen if c.startswith("scroll")] == ["scroll 200 150 0 300"] * 3  # not 8 s of scrolls
+    assert 'find "Nowhere" (not found)' in brain.confirmed
+
+
 def test_wait_for_ends_when_the_name_shows_stops_at_its_cap_and_a_stop_ends_it_at_once(monkeypatch):
     assert parse_line('wait for "Done" 500').args == parse_line('wait for "Done"').args == {"text": "Done", "seconds": 60}
 

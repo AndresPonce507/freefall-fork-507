@@ -85,7 +85,7 @@ class Recent:
     def add(self, said: str, b, status: str, asked: bool) -> None:
         """A request that ended. None for selected or copied text, Guide, a dry run, or an app that holds passwords."""
         app = (self.s.front or "")[:NAME]
-        if not app or asked or b.cfg.guide or b.cfg.dry_run or issues.VAULT.search(f"{app} {self.window or ''}"):
+        if not app or asked or b.cfg.guide or b.cfg.dry_run or issues.password_app(f"{app} {self.window or ''}"):
             return
         secrets = secret_words(said)
         steps = _pressed(b.confirmed, secrets)

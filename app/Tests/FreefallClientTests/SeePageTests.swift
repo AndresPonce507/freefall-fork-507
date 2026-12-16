@@ -20,7 +20,8 @@ import Testing
         var count = 0
         s.front.hop = .init(off: { $0() }, back: { $0() }, after: { d, w in clock.waits.append((d, w)) })
         s.front.uptime = { clock.now }
-        s.front.passwordApps = ["mail"]  // keeps the screen-words reader out of it
+        mac.front = FrontContextTests.App(pid: 100, name: "System Settings")
+        s.front.passwordApps = ["systemsettings"]  // keeps the screen-words reader out of it; a system app, so its list still goes
         s.front.readTable = { app, _ in
             count += 1
             let found = reads(count)

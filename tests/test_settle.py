@@ -40,6 +40,32 @@ def test_open_waits_for_the_later_frame():
     assert done([early, late], 0.65, unchanged_after=settle.OPEN_UNCHANGED_AFTER_S)
 
 
+TICKER, DIALOG = {"changed_rect": [0, 0, 50, 50]}, {"changed_rect": [60, 60, 200, 150]}
+
+
+def test_a_ticker_that_was_already_moving_does_not_hold_the_wait_after_a_click():
+    frames = [f(t, TICKER) for t in (0.4, 0.6, 0.8, 0.95, 1.05, 1.1, 1.15, 1.2)]
+    assert settle.is_settled(frames, 1.0, 1.2)
+
+
+def test_a_change_across_the_whole_screen_before_a_click_is_not_a_moving_area():
+    small = {"changed_rect": [10, 10, 20, 20]}  # inside the whole screen that changed before the click
+    frames = [f(0.9, {"changed_rect": [0, 0, 100, 100]})] + [f(t, small) for t in (1.05, 1.1, 1.2, 1.25)]
+    assert not settle.is_settled(frames, 1.0, 1.25)
+
+
+def test_a_dialog_that_appears_after_a_click_still_waits():
+    frames = [f(t, TICKER) for t in (0.4, 0.6, 0.8, 0.95, 1.05)] + [f(1.1, DIALOG), f(1.15, DIALOG)]
+    assert not settle.is_settled(frames, 1.0, 1.2)
+    assert settle.is_settled(frames, 1.0, 1.3)
+
+
+def test_a_second_click_in_a_pane_that_changed_once_waits_for_its_content():
+    pane, inner = {"changed_rect": [0, 40, 60, 50]}, {"changed_rect": [5, 45, 40, 30]}
+    frames = [f(t, pane) for t in (0.05, 0.1, 0.15)] + [f(t, inner) for t in (0.65, 0.7, 0.75, 0.8, 0.85)]
+    assert not settle.is_settled(frames, 0.6, 0.85)  # the pane changed once at the last step: it is not moving
+
+
 def gap(script):
     brain, *_ = make(script, max_turns=1, dry_run=False, app_response_timeout_s=0.2, verify_done=False)
     t = asyncio.run(brain.run("t")).timings

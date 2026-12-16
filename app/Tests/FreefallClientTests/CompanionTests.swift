@@ -42,7 +42,7 @@ import Testing
         #expect(pillSize(long).height > pillSize("Press Send").height)
     }
 
-    @Test func withoutACompanionAClickRunsAtOnceWithItsMarkAtThePlaceAndTheTipFollowsThePointer() {
+    @Test func withoutACompanionAClickRunsAtOnceWithItsMarkAtThePlaceAndNothingFlies() {
         let m = BuddyModel()
         m.companion = false
         var fired = 0
@@ -51,7 +51,7 @@ import Testing
         m.aim(at: CGPoint(x: 50, y: 50))
         m.point(to: CGPoint(x: 70, y: 70))
         m.advance(pointer: CGPoint(x: 300, y: 200))
-        #expect(m.pose.tip == CGPoint(x: 300, y: 200) && m.flight == nil)
+        #expect(m.flight == nil)
     }
 
     @MainActor @Test func aFlightAsksTheOverlayToStep() {

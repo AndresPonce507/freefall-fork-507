@@ -63,20 +63,22 @@ def continues(said: str) -> bool:
     return bool(w) and (_STARTS.match(said.strip()) is not None or points_back(w) or (len(w) <= 3 and w[0] not in _SUBJECTS and not stands_alone(said)))
 
 
-def near(r: listen.Request, t0: float, fix: bool, busy: bool, join_s: float) -> bool:
-    """A correction goes on at any time while the task runs, or FIX_S after it ended; other words only a pause (join_s) later."""
+def near(r: listen.Request, t0: float, fix: bool, busy: bool, join_s: float, goes_on: bool = False) -> bool:
+    """While the task runs, a correction or words that plainly go on join at any time, other words a pause (join_s) after it began.
+    After it ended: a correction FIX_S, and anything for a question it asked ANSWER_S (the mic is deaf while that is spoken)."""
     if busy:
-        return fix or t0 - r.started <= join_s
+        return fix or goes_on or t0 - r.started <= join_s
     if r.ended is None:
         return False
-    return t0 - r.ended <= listen.FIX_S if fix else r.status == "asked" and t0 - r.ended <= join_s
+    asked = r.status == "asked"
+    return t0 - r.ended <= (listen.ANSWER_S if asked else listen.FIX_S) and (fix or asked)
 
 
 def joined(r: listen.Request, said: str, t0: float, busy: bool, join_s: float) -> listen.Request | None:
     """The request `said` goes on from, or None: it is a request of its own and replaces `r`.
     After MAX_JOINED utterances only a correction goes on, and it takes the place of the last one."""
     fix = listen.corrects(said)
-    if not (fix or listen.show_joins(r.text, r.status == "asked", said)) or not near(r, t0, fix, busy, join_s):
+    if not (fix or listen.show_joins(r.text, r.status == "asked", said)) or not near(r, t0, fix, busy, join_s, continues(said)):
         return None
     if r.joined >= MAX_JOINED:
         return replace(r, text=r.base or r.text, joined=1) if fix else None

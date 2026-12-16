@@ -12,10 +12,8 @@ Order of checks:
    runs without a prompt. With no decider, a local one, or one that is slow,
    fails or gives no score, the offline guard (offline.py) answers instead:
    plain rules on the names of what is pressed, typed into or opened.
-A low risk score never overrides rules 1-2.
-
-`confirmations=False` (the user turned confirmations off) turns every
-`confirm` into `allow`; deny rules still apply.
+A low risk score never overrides rules 1-2 or the offline guard: a score
+can only add an ask. Nothing turns the asks off.
 
 In dry-run nothing is injected, so `confirm` verdicts are reported as
 "would ask" and the run continues. In live mode the user is asked in the
@@ -48,6 +46,7 @@ from .offline import (
     send_combo_verdict,
     typing_verdict,
 )
+from .vaults import vault_verdict
 
 DENY_TEXT = re.compile(
     r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
@@ -131,20 +130,20 @@ class SafetyGate:
         levels: int = 5,
         confirm: Callable[[Command, Verdict], Awaitable[bool]] | None = None,
         live: bool = False,
-        confirmations: bool = True,
     ):
         self.decider = decider
         self.threshold = threshold
         self.timeout_s = timeout_s
-        self.mode = mode
+        self.mode = "mutating" if live else mode  # "off" is for dry runs only
         self.levels = levels
         self.confirm = confirm
         self.live = live
-        self.confirmations = confirmations
         self.held: set[str] = set()
 
     def rule_check(self, cmd: Command, *, app: str | None = None, table: ElementTable | None = None,
                    after: Command | None = None, menu: Sequence[dict] = ()) -> Verdict | None:
+        if v := vault_verdict(cmd, app, after):
+            return v
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
             # The Windows check reads the raw text: normalize_for_deny drops
@@ -220,13 +219,10 @@ class SafetyGate:
             return v
         if v is None and self.needs_risk_check(cmd, menu):
             score, ms, backend = await self.risk(cmd, frame, context)
-            if score is None:
-                v = offline_verdict(cmd, app=app, table=table, after=after, menu=menu)
-                v.decision_ms, v.backend = ms, backend
-            elif score >= self.threshold:
+            v = offline_verdict(cmd, app=app, table=table, after=after, menu=menu)
+            v.decision_ms, v.backend = ms, backend
+            if v.action == "allow" and score is not None and score >= self.threshold:
                 v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
-            else:
-                v = Verdict("allow", "", score, ms, backend)
         return v or Verdict("allow")
 
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "", *,
@@ -235,18 +231,8 @@ class SafetyGate:
         return await self.finalize(
             cmd, await self.assess(cmd, frame, context, app=app, table=table, after=after, menu=menu))
 
-    def ordered_verdict(self, cmd: Command, v: Verdict) -> Verdict:
-        # Assessments run concurrently; this runs in command order. Held keys
-        # and buttons no longer need a confirmation (they are not
-        # irreversible, and Esc twice releases them). With confirmations off,
-        # nothing asks; deny rules still hold.
-        if v.action == "confirm" and not self.confirmations:
-            return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
-        return v
-
     async def finalize(self, cmd: Command, v: Verdict) -> Verdict:
         """Ask the user for confirmation in command order."""
-        v = self.ordered_verdict(cmd, v)
         if v.action == "confirm" and self.live:
             ok = False
             if self.confirm is not None:

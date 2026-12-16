@@ -54,3 +54,13 @@ def test_an_unclear_request_still_gets_its_question(monkeypatch):
             assert kinds() == ["asked_back"]
 
     asyncio.run(run())
+
+
+def test_both_prompts_send_scraps_and_room_talk_to_not_for_me_not_to_a_question():
+    """Real use 2, 190.3 and 249.8: "How much" and a long sentence that asked for nothing were each answered with a spoken question."""
+    from freefall.brain.prompt import system_prompt
+
+    for prompt in (system_prompt(), system_prompt(named=True)):
+        rule = next(line for line in prompt.splitlines() if "not for me" in line)
+        assert '"how much"' in rule and "asks you for nothing" in rule, rule
+        assert "if unsure" not in rule, "unsure words are not a reason to ask out loud"

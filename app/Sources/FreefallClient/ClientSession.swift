@@ -152,6 +152,14 @@ public final class ClientSession {
     /// Silence now (talk shortcut, Esc). Queued lines are dropped too.
     public func stopSpeaking() { speaker?.stop() }
 
+    /// His click, key or Esc counts while a step runs, while he holds the Mac, and while Claude thinks in Drive (a task is live and
+    /// no question waits for his answer; Dry-run posts nothing, so nothing there is worth pausing).
+    var agentBusy: Bool {
+        guard config.interruptsOnInput else { return false }
+        let thinking = config.mode == .drive && !yielding.live.isEmpty && overlay?.model.confirm == nil
+        return busy || !executor.held.isEmpty || yielding.holds(at: clock.now()) || thinking
+    }
+
     /// One Esc: stop talking and wipe the drawings. Esc twice still stops everything.
     func escapePressed() {
         stopSpeaking()
@@ -169,11 +177,7 @@ public final class ClientSession {
         // Connect only after the takeover tap is installed in drive mode.
         let t = UserInputTap(clock: clock)
         t.tolerance = config.takeoverTolerance
-        let interrupts = config.interruptsOnInput
-        t.agentBusy = { [weak self] in
-            guard let self, interrupts else { return false }
-            return self.busy || !self.executor.held.isEmpty || self.yielding.holds(at: self.clock.now())
-        }
+        t.agentBusy = { [weak self] in self?.agentBusy ?? false }
         t.onDecision = { [weak self] d, input in
             let escape = input.kind == .keyDown && input.keyCode == Keys.escapeKeyCode
             DispatchQueue.main.async { self?.userInput(d, escape: escape, motion: input.kind == .mouseMove) }
@@ -275,6 +279,7 @@ public final class ClientSession {
         let c = ScreenCapturer(options: configCapture(), clock: clock) { [weak self] f in
             DispatchQueue.main.async { self?.sendFrame(f) }
         }
+        c.withholds = { [weak self] in self?.front.passwordAppInFront() ?? false }
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         c.onError = { [weak self] e in
             DispatchQueue.main.async {
@@ -427,7 +432,10 @@ public final class ClientSession {
 
     /// Cancel pending work, release held input, tell the brain.
     func halt(nack scope: NackScope?) {
-        if scope == nil || scope == .escape || scope == .permission { endYielding() }
+        if scope == nil || scope == .escape || scope == .permission {
+            endYielding()
+            yielding.forgetTasks()
+        }
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
         if scope == .escape {

@@ -22,15 +22,33 @@ public protocol Ear: AnyObject {
 
 public enum Ears {
     /// Nil when this Mac is older than macOS 26 or the language is not installed. Never downloads.
-    public static func make(locale: Locale) async -> Ear? {
-        guard #available(macOS 26.0, *), let supported = await DictationTranscriber.supportedLocale(equivalentTo: locale),
-            await DictationTranscriber.installedLocales.contains(where: { $0.identifier(.bcp47) == supported.identifier(.bcp47) })
+    /// `onDropped` is called (off the main thread) when a sentence is dropped because the recogniser was guessing.
+    public static func make(locale: Locale, onDropped: (() -> Void)? = nil) async -> Ear? {
+        guard #available(macOS 26.0, *), let supported = await DictationTranscriber.supportedLocale(equivalentTo: locale) else { return nil }
+        let installed = await DictationTranscriber.installedLocales
+        guard let id = installedMatch(supported.identifier(.bcp47), in: installed.map { $0.identifier(.bcp47) }),
+            let chosen = installed.first(where: { $0.identifier(.bcp47) == id })
         else { return nil }
-        return AppleEar(locale: supported)
+        return AppleEar(locale: chosen, onDropped: onDropped)
     }
 }
 
 extension Ears {
+    /// The installed dictation to use for `wanted`: itself, else another installed region of the same language (es-MX wanted, es-CL installed).
+    static func installedMatch(_ wanted: String, in installed: [String]) -> String? {
+        if installed.contains(wanted) { return wanted }
+        let language = wanted.prefix { $0 != "-" }
+        return installed.sorted().first { $0.prefix { $0 != "-" } == language }
+    }
+
+    /// The language the ear listens in: his choice in Settings (a language code), else the Mac's own.
+    public static func locale(_ chosen: String?) -> Locale { chosen.flatMap { $0.isEmpty ? nil : Locale(identifier: $0) } ?? .current }
+
+    /// The key his language is kept under in the app's settings.
+    public static let languageKey = "earLanguage"
+    /// Said when a sentence is dropped because the recogniser was guessing (usually another language).
+    public static let otherLanguage = "I heard another language"
+
     /// One sentence when a language of his could be heard but its dictation is not installed here; nil when none is missing.
     public static func notice(_ preferred: [String]) async -> String? {
         guard #available(macOS 26.0, *) else { return nil }
@@ -56,6 +74,19 @@ extension Ears {
 
 struct EarEnded: Error {}
 
+typealias Words = [(text: String, start: Double, end: Double, confidence: Double?)]
+
+/// One live recogniser session: audio in, words out through the two closures it was opened with.
+protocol Recognizing: AnyObject {
+    func feed(_ pcm: Data)
+    func finish() async
+    func finalize(through time: Double)
+    func cancel()
+}
+
+/// Opens one session; the real one starts the Mac's recogniser.
+typealias SessionOpener = (Locale, [String], @escaping (Recognizing, Words, Bool) -> Void, @escaping (Recognizing, Error?) -> Void) async throws -> Recognizing
+
 /// One recogniser session per utterance. At a quiet end the next session is given again the sound that
 /// came after the last word delivered, so the first words of the next command are never lost.
 @available(macOS 26.0, *)
@@ -74,7 +105,7 @@ final class AppleEar: Ear, @unchecked Sendable {
     private let locale: Locale
     private let lock = NSLock()
     private var hints: [String] = []
-    private var session: RecognitionSession?
+    private var session: Recognizing?
     private var pending = Data()
     private var odd = Data()
     private var utterance = UtteranceText()
@@ -87,7 +118,7 @@ final class AppleEar: Ear, @unchecked Sendable {
     /// The confidence of each settled word of the utterance so far (a guess carries none).
     private var scores: [Double] = []
     /// An utterance that ended in quiet and waits for its session to settle its last words.
-    private var held: (session: RecognitionSession, text: String, scores: [Double])?
+    private var held: (session: Recognizing, text: String, scores: [Double])?
     /// No session and none being opened: the next sound opens one. False after a failure, when the ear is spent.
     private var idle = false
     private var stopped = false
@@ -100,7 +131,15 @@ final class AppleEar: Ear, @unchecked Sendable {
     private var note = HoldNote()
     private static let log = Logger(subsystem: "ai.freefall.app", category: "ear")
 
-    init(locale: Locale) { self.locale = locale }
+    private let onDropped: (() -> Void)?
+    private let opener: SessionOpener
+
+    init(locale: Locale, onDropped: (() -> Void)? = nil,
+         opener: @escaping SessionOpener = { try await RecognitionSession.open(locale: $0, hints: $1, onResult: $2, onEnd: $3) }) {
+        self.locale = locale
+        self.onDropped = onDropped
+        self.opener = opener
+    }
 
     func start(hints: [String]) async throws {
         lock.withLock { self.hints = hints; stopped = false; idle = false; sink = (onText, onError) }
@@ -122,10 +161,10 @@ final class AppleEar: Ear, @unchecked Sendable {
 
     func finish() async {
         await rotation?.value
-        let open = lock.withLock { () -> RecognitionSession? in timer?.cancel(); release(); finishing = true; return session }
+        let open = lock.withLock { () -> Recognizing? in timer?.cancel(); release(); finishing = true; return session }
         await open?.finish()
         lock.withLock {
-            if let text = close(open), Self.sure(Array(scores.dropLast())) { post(text, true) }  // the last word may be cut by the press
+            if let text = close(open) { settle(text, Array(scores.dropLast())) }  // the last word may be cut by the press
             scores = []
             note = HoldNote()
             finishing = false
@@ -135,7 +174,7 @@ final class AppleEar: Ear, @unchecked Sendable {
     }
 
     func stop() {
-        let old = lock.withLock { () -> [RecognitionSession] in
+        let old = lock.withLock { () -> [Recognizing] in
             stopped = true
             timer?.cancel()
             defer { session = nil; held = nil; pending = Data(); odd = Data(); utterance = UtteranceText(); sound = SoundHold(); note = HoldNote() }
@@ -146,11 +185,11 @@ final class AppleEar: Ear, @unchecked Sendable {
 
     private func open() async throws {
         let hints = lock.withLock { self.hints }
-        let s = try await RecognitionSession.open(locale: locale, hints: hints) { [weak self] s, words, final in
+        let s = try await opener(locale, hints, { [weak self] s, words, final in
             self?.heard(s, words, final)
-        } onEnd: { [weak self] s, error in
+        }, { [weak self] s, error in
             self?.ended(s, error)
-        }
+        })
         let kept = lock.withLock { () -> Bool in
             guard !stopped else { return false }
             session = s
@@ -169,7 +208,7 @@ final class AppleEar: Ear, @unchecked Sendable {
     }
 
     /// Under the lock: takes the text of `s` if it is still the live session; audio now waits for the next one.
-    private func close(_ s: RecognitionSession?) -> String? {
+    private func close(_ s: Recognizing?) -> String? {
         guard !stopped, let s, session === s else { return nil }
         session = nil
         idle = true
@@ -185,27 +224,37 @@ final class AppleEar: Ear, @unchecked Sendable {
         }
     }
 
-    private func give(_ s: RecognitionSession, _ data: Data) {
+    private func give(_ s: Recognizing, _ data: Data) {
         s.feed(data)
         fed += data.count
         recent = (recent + data).suffix(Self.keepBytes)
     }
 
     /// True unless the recogniser was guessing: the middle confidence of the words is low. No confidence: trust it.
+    /// A sentence goes out final unless the recogniser was guessing; then he is told instead.
+    static func settle(_ text: String, _ scores: [Double], give: (String) -> Void, dropped: () -> Void) {
+        if sure(scores) { give(text) } else { dropped() }
+    }
+
     static func sure(_ scores: [Double]) -> Bool {
         let all = scores.sorted()
         return all.isEmpty || all[all.count / 2] >= minConfidence
+    }
+
+    /// Under the lock: a sentence goes out final, or he is told it was dropped.
+    private func settle(_ text: String, _ scores: [Double]) {
+        Self.settle(text, scores, give: { post($0, true) }, dropped: { out.async { [self] in if !lock.withLock({ stopped }) { onDropped?() } } })
     }
 
     /// Under the lock: give the held utterance as final, unless the recogniser was guessing.
     private func release() {
         guard let h = held else { return }
         held = nil
-        if Self.sure(h.scores) { post(h.text, true) }
+        settle(h.text, h.scores)
         h.session.cancel()
     }
 
-    private func heard(_ s: RecognitionSession, _ words: [(text: String, start: Double, end: Double, confidence: Double?)], _ final: Bool) {
+    private func heard(_ s: Recognizing, _ words: Words, _ final: Bool) {
         lock.withLock {
             guard !stopped else { return }
             if held?.session === s {  // the last words of an utterance that has already ended
@@ -237,9 +286,9 @@ final class AppleEar: Ear, @unchecked Sendable {
     }
 
     private func quietEnded() {
-        let done = lock.withLock { () -> (RecognitionSession, Double)? in
+        let done = lock.withLock { () -> (Recognizing, Double)? in
             let now = ProcessInfo.processInfo.systemUptime
-            guard !stopped, let s = session else { return nil }
+            guard !stopped, !finishing, let s = session else { return nil }  // finishing: `finish()` takes the words
             if let again = sound.endAt(utterance, changed: changed), again > now {  // his sound came back after the last words: wait for it to stop
                 note.since = note.since ?? now
                 arm(after: again - now)
@@ -273,7 +322,7 @@ final class AppleEar: Ear, @unchecked Sendable {
     }
 
     /// The live session failed, or ended by itself: the words of that utterance are dropped, and the ear is spent.
-    private func ended(_ s: RecognitionSession, _ error: Error?) {
+    private func ended(_ s: Recognizing, _ error: Error?) {
         lock.withLock {
             guard session === s, let failure = Ears.endFailure(error, asked: finishing) else { return }
             session = nil
@@ -286,7 +335,7 @@ final class AppleEar: Ear, @unchecked Sendable {
 
 /// One analyzer on one stream of audio. Results and the end come back through the two closures.
 @available(macOS 26.0, *)
-final class RecognitionSession: @unchecked Sendable {
+final class RecognitionSession: Recognizing, @unchecked Sendable {
     private static let source = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000, channels: 1, interleaved: true)!
     private let analyzer: SpeechAnalyzer
     private let format: AVAudioFormat
@@ -300,8 +349,8 @@ final class RecognitionSession: @unchecked Sendable {
 
     static func open(
         locale: Locale, hints: [String],
-        onResult: @escaping (RecognitionSession, [(text: String, start: Double, end: Double, confidence: Double?)], Bool) -> Void,
-        onEnd: @escaping (RecognitionSession, Error?) -> Void
+        onResult: @escaping (Recognizing, Words, Bool) -> Void,
+        onEnd: @escaping (Recognizing, Error?) -> Void
     ) async throws -> RecognitionSession {
         let transcriber = DictationTranscriber(
             locale: locale, contentHints: [], transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [.audioTimeRange, .transcriptionConfidence])

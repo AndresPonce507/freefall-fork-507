@@ -75,7 +75,7 @@ HINTS: tuple[Hint, ...] = (
     ),
     Hint(
         sites=("gmail",),
-        lines=("cmd+return sends the email",),
+        lines=("press the Send button to send the email",),
     ),
     Hint(
         sites=("whatsapp",),

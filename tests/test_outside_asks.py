@@ -3,6 +3,7 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from dataclasses import replace
 
 from test_server import ack, client, send, until
 from ws_test_server import socket_dir
@@ -64,6 +65,7 @@ def test_a_yes_runs_one_request_and_not_the_next():
 
 async def answer(ws, s, ask, yes, **req):
     s.clock.t0_mono -= 31  # past the wait after a no
+    s.ring.push(replace(s.ring.newest(), t=s.clock.now()))  # the app sends a picture every second
     work = ask(**(req or {"op": "act", "lines": ["press q"]}))
     q = await until(ws, "confirm.request")
     await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=yes)
@@ -145,5 +147,16 @@ def test_looking_at_the_screen_asks_once_and_works_for_five_minutes():
             await answer(ws, s, ask, True, op="observe")  # the time ran out: asked again
             await ask(op="stop")  # a stop ends it
             assert "jpeg" in (await answer(ws, s, ask, True, op="observe"))[1]["value"]
+
+    asyncio.run(run())
+
+
+def test_an_outside_act_on_a_picture_older_than_two_seconds_is_refused():
+    async def run():
+        async with rig("background") as (ws, s, ask):
+            s.clock.t0_mono -= 3  # the newest picture is now 3 s old
+            work = ask(op="act", lines=["press q"])
+            await send(ws, "confirm.reply", confirm_id=(await until(ws, "confirm.request"))["confirm_id"], approved=True)
+            assert "old" in (await work)["error"] and not s.acted
 
     asyncio.run(run())

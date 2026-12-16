@@ -278,8 +278,7 @@ async def _run_async(args, cfg: Config) -> int:
     exec_backend = make_input_backend(live)
     executor = Executor(exec_backend, clock, killswitch, live=live)
     gate = SafetyGate(decider, threshold=cfg.risk_threshold, timeout_s=cfg.risk_timeout_s, mode=cfg.risk_check,
-                      confirm=terminal_confirm, live=live,
-                      confirmations=cfg.confirmations and not getattr(args, "no_confirm", False))
+                      confirm=terminal_confirm, live=live)
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
     from .act.ax import element_chain
 
@@ -494,8 +493,6 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--fps", type=float)
     r.add_argument("--runs-dir")
     r.add_argument("--no-tap", action="store_true", help="disable the input monitor (dry-run only on Windows)")
-    r.add_argument("--no-confirm", action="store_true",
-                   help="never ask before sending, deleting, paying or entering credentials")
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
     r.set_defaults(func=cmd_run)
     d = sub.add_parser("doctor", help="check permissions and your Claude plan")

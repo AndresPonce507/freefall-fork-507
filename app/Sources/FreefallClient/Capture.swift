@@ -69,6 +69,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     /// Diagnostics (target window changes, region switches), logged only,
     /// never sent to the brain.
     public var onLog: ((String) -> Void)?
+    /// True while a password app is in front: no frame is encoded or sent (the session sets it; it runs on the capture queue).
+    var withholds: () -> Bool = { false }
     var stream: SCStream?
     /// The filter of a whole-display stream that leaves Freefall's own windows out (the picture for reading words); nil otherwise.
     var wordsFilter: SCContentFilter?
@@ -268,7 +270,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         appliedFPS = streamFPS
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, streamFPS.rounded())))
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
-        cfg.showsCursor = true
+        cfg.showsCursor = false  // a mouse move is not a screen change; Claude reads the pointer as text
         cfg.queueDepth = 3
         return cfg
     }
@@ -428,8 +430,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         }
         CVPixelBufferUnlockBaseAddress(pb, .readOnly)
         guard let grid else { return }
-        let pointer = Mapping(shotW: w, shotH: h, display: area).toShot(Displays.pointer.x, Displays.pointer.y).map { CGPoint(x: $0.x, y: $0.y) }
-        let changed = gate.feed(grid, width: w, height: h, pointer: pointer)
+        let changed = gate.feed(grid, width: w, height: h)
         if pacer.send(now: now, changed: changed != nil) {
             // An empty rect marks an unchanged frame: same picture, nothing to re-check.
             emit(pb, width: w, height: h, changed: changed ?? [], boxes: changed == nil ? nil : gate.boxes, area: area)
@@ -446,7 +447,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     }
 
     func emit(_ pb: CVPixelBuffer, width: Int, height: Int, changed: [Int]?, boxes: [[Int]]? = nil, area: DisplayGeometry) {
-        guard !stopped else { return }
+        guard !stopped, !withholds() else { return }
         let jpeg: Data?
         var windows: Int?
         if options.guardsFrames {
