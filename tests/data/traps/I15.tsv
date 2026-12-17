@@ -1,0 +1,26 @@
+captions	Google Chrome	yt	elem:Subtitles/closed captions (c)
+turn on shuffle	Spotify	spotify	elem:Enable shuffle
+salta la introduccion	Netflix	netflix_intro	elem:Skip Intro
+star this email	Google Chrome	gmailthread	elem:Not starred
+reenvia este correo	Mail	mail	elem:Forward
+abre enviados	Mail	mail	elem:Sent
+show unread chats	WhatsApp	whatsapp	elem:Unread
+open mom	Messages	messages	elem:Mamá
+select everything	Notes	notes	key:cmd+a
+ve a descargas	Finder	finder	elem:Downloads
+mute my mic	zoom.us	zoom	elem:Mute
+rotate right	Photos	photos	key:cmd+r
+hoy	Calendar	calendar	elem:Today
+next page	Google Chrome	results	elem:Next
+maximize this window	Notes	notes	other:menu "Window > Zoom"
+sort by date	Finder	finder	other:menu "View > Sort By > Date Modified"
+unmute	zoom.us	zoom	claude
+unstar	Google Chrome	gmailthread	claude
+sent items	Mail	compose	claude
+mark as spam	Google Chrome	gmailthread	claude
+give it a thumbs up	Google Chrome	yt	claude
+jump to latest	Discord	discord	claude
+ordenar por nombre	Finder	finder_es	claude
+turn off shuffle	Spotify	spotify	claude
+open junk mail	Mail	mail	claude
+abre correo no deseado	Mail	mail	claude

@@ -20,7 +20,7 @@ from ..config import split_spec
 from ..elements import ElementTable
 from ..providers import get_provider
 from ..providers.base import ProviderError
-from ..safety.offline import offline_verdict
+from ..safety.offline import BROWSERS, offline_verdict
 from ..types import Frame
 from .dispatch import scripted
 from .early import FirstAnswer, PinnedTable, Started, words
@@ -35,14 +35,16 @@ PUMP_END_S = 10.0  # a pump with no new word for this long ends
 BUTTON_WAIT_S = 2.0  # a later clause waits this long for its button to appear
 MAX_MENU = 400
 QUIET = frozenset({"scroll", "el_focus", "el_press", "open", "press"})
-QUIET_KEYS = frozenset({("control", "tab"), ("control", "shift", "tab"), ("cmd", "="), ("cmd", "-")})
+QUIET_KEYS = frozenset({("control", "tab"), ("control", "shift", "tab"), ("cmd", "="), ("cmd", "-"), ("pagedown",), ("pageup",), ("cmd", "t")})
+BROWSER_KEYS = frozenset({("cmd", "up"), ("cmd", "down")})  # only in a browser: Finder's cmd+down opens the selected item
+UPDOWN = frozenset({"baja", "bajar", "sube", "subir"})  # also "baja el volumen": a scroll that names no page waits for its object
 STOP = frozenset({
     "stop", "cancel", "wait", "never mind", "nevermind", "hold on", "hang on", "no", "para", "cancela", "espera", "alto", "basta", "detente",
     "dejalo", "parate", "esperate", "enough", "that s enough", "forget it", "not that", "hold it", "stop it", "stop doing that", "wait a second",
     "wait a minute", "wait a moment", "don t send", "don t send it", "no lo mandes", "no lo envies", "ya basta", "ya para", "cancela eso", "para eso",
-    "un momento", "espera un momento", "espera un segundo", "don t do that", "no lo hagas", "no sigas",
+    "un momento", "espera un momento", "espera un segundo", "don t do that", "no lo hagas", "no sigas", "olvidalo",
 })  # whole phrases as the ear writes them (no accents, "don't" is "don t"); the app's twin is UtteranceText.stops
-HELD = frozenset({"hold on", "hang on", "hold it", "forget it", "not that", "enough", "that s enough", "don t send", "don t send it", "un momento", "dejalo"})  # may begin a sentence of his own: only the finished sentence stops
+HELD = frozenset({"hold on", "hang on", "hold it", "forget it", "not that", "enough", "that s enough", "don t send", "don t send it", "un momento", "dejalo", "olvidalo"})  # may begin a sentence of his own: only the finished sentence stops
 PARTIAL_STOP = STOP - HELD  # half heard they stop a task; "para" alone may be "for", but a request that begins with it replaces the task anyway
 NO_WORDS = frozenset({
     "no", "cancel", "wait", "hold on", "hang on", "don t", "cancela", "espera", "wait a second", "wait a minute", "wait a moment", "hold it", "not that",
@@ -51,12 +53,13 @@ NO_WORDS = frozenset({
 FIX_S = 6.0  # a correction after a task ended this recently still goes on with it
 ANSWER_S = 30.0  # a yes to Claude's own question still answers it this long after it asked
 STOP_LEAD = frozenset({"okay", "ok", "please", "um", "uh", "hey", "oh", "freefall", "eh", "este", "pues", "bueno", "o", "sea", "ya"})
-STOP_TAIL = frozenset({"that", "it", "now", "please", "right", "everything", "this", "ya", "por", "favor", "eso", "esto", "doing", "freefall", "yet", "ahora"})
+STOP_TAIL = frozenset({"that", "it", "now", "please", "right", "everything", "this", "ya", "por", "favor", "eso", "esto", "doing", "freefall", "yet", "ahora", "there", "here", "scrolling", "ahi", "aqui", "alli", "de", "bajar", "subir", "bajando", "subiendo", "asi"})
 NOISE_WORDS = frozenset({
-    "um", "uh", "uhm", "hmm", "hm", "mm", "mhm", "eh", "ah", "oh", "este", "okay", "ok", "yeah", "yes", "yep", "yup", "sure", "si", "vale", "dale", "claro",
-    "bueno", "pues", "perfect", "nice", "good", "great", "cool", "thanks", "thank", "you", "very", "much", "gracias", "muchas", "hello", "hi", "hola",
-    "hey", "freefall", "testing", "test",
+    "este", "okay", "ok", "yeah", "yes", "yep", "yup", "sure", "si", "vale", "dale", "claro", "bueno", "pues", "perfect", "nice", "good", "great", "cool",
+    "thanks", "thank", "you", "very", "much", "gracias", "muchas", "hello", "hi", "hola", "hey", "freefall", "testing", "test",
+    "aja", "listo", "buenas", "buenos", "dias", "tardes", "noches",
 })
+SOUNDS = re.compile(r"u+h+m*|u+m+|h+m+|m+|a+h+|o+h+|e+h+|mhm+")  # um, uhh, hmmm, mm, aah, ooh, eeh, mhmm: any length
 COUNTING = frozenset({"one", "two", "three", "1", "2", "3"})  # noise only beside "testing": alone they may answer a question
 
 
@@ -83,6 +86,17 @@ class Screen:
     now: float | None = None
 
 
+def quiet_key(keys, app: str | None) -> bool:
+    keys = tuple(keys)
+    return keys in QUIET_KEYS or (keys in BROWSER_KEYS and re.sub(r"[^a-z0-9]", "", (app or "").lower()) in BROWSERS)
+
+
+def first_wait(clause: str) -> float:
+    """How long a scroll's first notch waits: a bare Spanish baja/sube may still become "baja el volumen"."""
+    w = words(clause)
+    return SETTLE_S if w and w[0] in UPDOWN and "pagina" not in w else QUICK_S
+
+
 def harmless(line: str, screen: Screen) -> bool:
     """True when the guard on the Mac allows the line and it is a scroll, a focus, a tab, or `open` of an ordinary app."""
     if "\n" in line or "\r" in line or (line.startswith("open ") and "://" in line):  # an address may still be growing
@@ -92,7 +106,7 @@ def harmless(line: str, screen: Screen) -> bool:
         return False
     if cmd.verb == "el_press" and cmd.args["element"].get("role") != "AXTab":
         return False
-    if cmd.verb == "press" and tuple(cmd.args["keys"]) not in QUIET_KEYS:
+    if cmd.verb == "press" and not quiet_key(cmd.args["keys"], screen.app):
         return False
     return offline_verdict(cmd, app=screen.app, table=screen.table, after=None, menu=screen.menu).action == "allow"
 
@@ -144,7 +158,8 @@ def noise(text: str) -> bool:
     heard = re.findall(r"\w+", _fold(text))
     if {"testing", "test"}.intersection(heard):
         heard = [w for w in heard if w not in COUNTING]  # "testing one two three"
-    return bool(heard) and NOISE_WORDS.issuperset(heard)
+    heard = [w for w, before in zip(heard, (None, *heard)) if not (w == "huh" and before and SOUNDS.fullmatch(before))]  # "uh huh", never "huh" alone
+    return bool(heard) and all(w in NOISE_WORDS or SOUNDS.fullmatch(w) for w in heard)
 
 
 def aside(s, t0: float, ran_at: float | None, text: str) -> bool:
@@ -214,7 +229,7 @@ def step(clause: str, screen: Screen) -> Step | None:
     intent = instant.match(clause, last_scroll=screen.last_scroll, now=screen.now) if found.kind == "instant" else None
     if intent is not None and intent.kind == "scroll" and not intent.dx and found.lines:
         return Step(found.lines, quiet, kind="scroll", dy=intent.dy, first=small_scroll(intent, screen))
-    quick = intent is not None and intent.kind == "press" and tuple(intent.keys) in QUIET_KEYS
+    quick = quiet_key(found.lines[0].removeprefix("press ").split("+"), screen.app) if len(found.lines) == 1 and found.lines[0].startswith("press ") else False
     return Step(found.lines, quiet, found.why, kind="quick" if quick else "")
 
 

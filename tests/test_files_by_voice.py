@@ -28,6 +28,30 @@ def test_file_phrases_become_open_lines_and_nothing_else_does():
         assert got is None or "newest" not in "".join(got.lines), text
 
 
+def test_new_kinds_and_spanish():
+    said = {
+        "open the latest document": 'open "newest document"',
+        "open the newest file": 'open "newest download"',
+        "open my last picture": 'open "newest photo"',
+        "open the most recent image": 'open "newest photo"',
+        "reveal the newest file in finder": 'open "reveal newest download"',
+        "abre mi ultima descarga": 'open "newest download"',
+        "abre mi ultimo pdf": 'open "newest pdf"',
+        "Abre la última captura de pantalla": 'open "newest screenshot"',
+        "abre el archivo mas reciente": 'open "newest download"',
+        "abre el documento mas reciente": 'open "newest document"',
+        "muestra la ultima foto en finder": 'open "reveal newest photo"',
+    }
+    for text, line in said.items():
+        assert find(text, size=(1440, 900)).lines == (line,), text
+
+
+def test_last_file_stays_with_claude():
+    for text in ("open the last file", "open my last document", "abre el ultimo archivo", "open the newest file and email it", "what is the newest file", "abre el archivo nuevo"):
+        got = find(text, size=(1440, 900))
+        assert got is None or "newest" not in "".join(got.lines), text
+
+
 def test_open_asks_for_any_path_that_is_not_a_plain_document():
     for path in ("~/Downloads/a.pdf", "~/Pictures/a.PNG", "~/Projects", "~/Downloads/", "reveal newest pdf", "newest download"):
         assert _verdict(f'open "{path}"') == "allow", path

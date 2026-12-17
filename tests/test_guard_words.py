@@ -59,3 +59,9 @@ def test_refusals_and_everyday_buttons_run():
     assert waits("press #1", el(1, name="Don't Save")) and waits("press #1", el(1, name="Allow"))
     assert all(waits("press #1", el(1, name=n)) for n in ("No, Send", "No, enviar", "No Send"))
     assert verdict('click 5 5 "Don\'t Send"', nolist=True) == "confirm"  # a name Claude gives is never read as a refusal
+
+
+def test_join_and_run_ask():
+    for name in ("Join", "Join this channel", "Join now", "Unirse", "Unirme", "Únete", "Membership", "Membresía", "Sponsor", "Run", "Run Script", "Execute", "Ejecutar"):
+        assert waits("press #1", el(1, name=name)), name
+    assert verdict("press #1", el(1, name="Rerun")) == verdict("press #1", el(1, name="Sponsored by")) == "allow"

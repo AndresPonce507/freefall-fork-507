@@ -389,7 +389,8 @@ class Brain(DoneChecks, Pointing, Seeking, Afterwards):
             return await self._seek(cmd, frame, timing)
 
         if assessment is None:
-            await self._fresh()
+            if not steps.list_free(cmd, self._last_cmd):
+                await self._fresh()
             context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context, **self._guard_args(frame, self._last_cmd)))
         asked = (first := await assessment).action == "confirm"  # he had to say yes: not remembered

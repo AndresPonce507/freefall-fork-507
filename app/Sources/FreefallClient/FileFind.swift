@@ -28,6 +28,8 @@ public enum FileFind {
         "pdf": "kMDItemContentTypeTree == \"com.adobe.pdf\"", "spreadsheet": "kMDItemContentTypeTree == \"public.spreadsheet\"",
         "photo": "kMDItemContentTypeTree == \"public.image\"", "slides": "kMDItemContentTypeTree == \"public.presentation\"",
         "video": "kMDItemContentTypeTree == \"public.movie\"", "screenshot": "kMDItemIsScreenCapture == 1",
+        "document": "(" + ["com.adobe.pdf", "org.openxmlformats.wordprocessingml.document", "com.microsoft.word.doc", "com.apple.iwork.pages.sffpages",
+                           "public.rtf", "public.spreadsheet", "public.presentation"].map { "kMDItemContentTypeTree == \"\($0)\"" }.joined(separator: " || ") + ")",
     ]
 
     /// A kind word (pdf, photo...) matches by type, "download(s)" looks only in ~/Downloads, "newest" asks for the last 30 days;

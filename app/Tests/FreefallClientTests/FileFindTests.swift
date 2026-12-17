@@ -36,6 +36,17 @@ import Testing
         ]
         #expect(FileFind.find("invoice", home: home) { _, _ in hits } == ["/Users/alex/Downloads/invoice.pdf"])
     }
+
+    @Test func testDocumentKind() {
+        var seen: (query: String, scope: String)?
+        let hits = [hit("/Users/alex/Documents/run.py", 1), hit("/Users/alex/Documents/notes.docx", 2)]
+        let paths = FileFind.find("newest document", home: home) { q, s in seen = (q, s); return hits }
+        #expect(paths == ["/Users/alex/Documents/notes.docx"])
+        // Narrow on purpose: pdf, word, pages, spreadsheets and slides, never all of public.content (pictures, code, notes).
+        let query = seen?.query ?? ""
+        #expect(seen?.scope == home && query.contains("com.adobe.pdf") && query.contains("public.spreadsheet"))
+        #expect(!query.contains("public.content") && !query.contains("FSName"))
+    }
 }
 
 @Suite struct FileFindKindTests {

@@ -30,6 +30,7 @@ RISKY = frozenset({
     "vaciarspam", "showpassword", "copypassword", "revealpassword", "mostrarcontrasena", "vercontrasena",
     "pedir", "pedido", "reservacion", "reservaciones", "compra", "compre", "paga", "pague", "contratar", "abonar", "facturar",
     "cashout", "wiremoney", "cardnumber", "copycard",
+    "join", "unirse", "unirme", "unete", "membership", "membresia", "sponsor", "execute", "ejecutar",
     "preorder", "reorder", "prebook", "ordenar", "ordena", "ordene", "acuerdo", "acepto", "acepta", "acepte", "transferencia", "deposito", "retiro", "donation", "donacion",
     "renew", "renovar", "resubscribe", "unlink", "desvincular", "wipe", "trust", "redeem", "claim", "exchange", "otorgar", "conceder", "daracceso", "giveaccess", "fullaccess",
     "makepublic", "hacerpublico", "hazpublico", "hazlopublico", "startsharing", "screensharing", "cashadvance", "convertcurrency", "exchangenow", "addcard", "addpeople", "addfunds",
@@ -44,6 +45,7 @@ REFUSED = frozenset({"allow", "send", "share", "install", "accept", "agree", "pe
 SPANISH_REFUSED = frozenset({"permitir", "enviar", "compartir", "instalar", "aceptar"})
 PANES = frozenset({"general", "about", "wifi", "bluetooth", "network", "displays", "sound", "notifications", "focus", "battery", "appearance", "wallpaper",
                    "desktopdock", "controlcenter", "keyboard", "trackpad", "mouse", "datetime", "languageregion"})  # System Settings panes that only tune the Mac
+LINKS = frozenset({"wifi", "bluetooth", "airplane", "network"})  # a switch with one of these cuts Freefall's link to Claude or his headset, even on its own pane
 # Whole words after folding: "Log Out Alex…" holds "logout". Quitting one app is not here; it is his to undo.
 LOGOUTS = frozenset({"logout", "signout", "cerrarsesion", "cierrasesion", "cierresesion", "logoff", "disconnect", "desconectar",
                        "logmeout", "signmeout", "signoff"})  # these ask on a button too, not only in a menu
@@ -53,7 +55,7 @@ FILLERS = frozenset({"me", "my", "your", "the", "this", "that", "these", "those"
                      "la", "el", "los", "las", "lo", "un", "una", "tu", "mi", "su", "de", "del", "en", "al", "esta", "este", "dispositivo",
                      "other", "others", "computer", "computers", "browser", "browsers", "folder", "file", "document", "album", "page", "link", "it"})  # "Sign me out", "hacer un pedido"
 ENDS = LOGOUTS | {"restart", "reiniciar", "shutdown", "apagar", "emptytrash", "emptybin", "vaciarpapelera"}
-BINS = frozenset({"bin", "junk", "deleted"})  # "Empty" next to one of these empties it for good ("trash" and "papelera" are risky alone)
+BINS = frozenset({"bin", "junk", "deleted", "trash", "papelera"})  # "Empty" in a label or the window title with one of these empties it for good
 CANCELS = frozenset({"cancel", "cancelar"})  # risky only next to what it ends
 CANCELLED = frozenset({"subscription", "plan", "order", "membership", "suscripcion", "account", "cuenta", "booking", "reservation", "reserva", "flight",
                        "vuelo", "ticket", "tickets", "trip", "pedido", "contract", "contrato", "service", "appointment", "cita", "policy", "poliza"})
@@ -110,9 +112,10 @@ MAKES = frozenset({"create", "generate", "regenerate", "roll", "download", "crea
 SHOWN = frozenset({"password", "contrasena", "apikey", "token", "secret", "clave", "privatekey", "recoverykey", "seedphrase", "passkey",
                    "secretkey", "livekey", "key", "recoverycode", "backupcode", "codigosderecuperacion"})
 # Words that are a step on every button, menu item and click, and a thing only in a link of six words or more that is a headline ("executive order").
-AMBIG = frozenset({"order", "call", "agree", "replace", "erase", "pedir", "pedido", "post", "book", "trust", "redeem", "claim", "exchange", "ordenar", "ordena", "ordene", "acuerdo"})
-IMPERATIVES = frozenset({"compra", "paga", "pide", "comparte", "vende", "dona", "transfiere", "suscribete", "renueva", "autoriza", "permite", "confirma", "aprueba",
-                         "firma", "instala", "invita", "publica", "mejora", "retira", "deposita", "reembolsa", "alquila"})  # a Spanish command at the start of a name; elsewhere a news verb
+AMBIG = frozenset({"order", "call", "agree", "replace", "erase", "pedir", "pedido", "post", "book", "trust", "redeem", "claim", "exchange", "ordenar", "ordena", "ordene", "acuerdo",
+                   "join", "execute", "sponsor"})
+IMPERATIVES = frozenset({"run", "compra", "paga", "pide", "comparte", "vende", "dona", "transfiere", "suscribete", "renueva", "autoriza", "permite", "confirma", "aprueba",
+                         "firma", "instala", "invita", "publica", "mejora", "retira", "deposita", "reembolsa", "alquila"})  # a command at the start of a name ("Run Task"), a thing inside one ("Every Home Run"); elsewhere a news verb
 LEAD_IN = frozenset({"and", "to", "then", "please", "or", "can", "will", "let", "us", "you", "we", "just", "so", "now"})  # a word after these is a command
 # Everyday names that hold one, run only as the whole name.
 EVERYDAY = frozenset({"order by", "order by date", "sort order", "find and replace", "call of duty", "order of the phoenix", "post malone", "posts", "calls", "orders", "on call", "end call",

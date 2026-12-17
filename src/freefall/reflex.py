@@ -15,12 +15,23 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from . import article, files_said, instant, quick
-from .act.keys import parse_combo
-from .commands import element_name, parse_line, quote
+from . import (
+    article,
+    choices,
+    families,
+    field_search,
+    files_said,
+    instant,
+    menu_options,
+    quick,
+    respoken,
+)
+from .clauses import clauses  # noqa: F401  (the session asks for it here)
+from .commands import element_name
 from .elements import ACTIONABLE, TEXT_ROLES, ElementTable
+from .match_score import _match_score, _stem
 from .reflex_words import CLOSING, ONE_WAY, ORDINALS, SAME_THING
-from .safety.offline import BROWSERS, judge_name, offline_verdict
+from .safety.offline import BROWSERS, judge_name
 from .textfold import fold
 
 MIN_SCORE = 0.80
@@ -28,9 +39,6 @@ LEAD = 0.10
 ROLE_PENALTY = 0.25
 KIND_LACK = 0.12  # a kind of thing he said (folder, tab) that the name lacks: another name that has it wins
 MAX_TARGET_WORDS = 5
-MAX_SEARCH_WORDS = 6
-MENU_ROLE = "AXMenuItem"
-SEARCH_ROLES = frozenset({"AXSearchField"})
 ROLE_WORDS = {
     "button": frozenset({"AXButton", "AXMenuButton", "AXPopUpButton"}),
     "link": frozenset({"AXLink"}),
@@ -67,20 +75,14 @@ _SEARCH_QUERY = re.compile(rf"^{SEARCH_VERBS}\s+(?!for$)(.+)$")
 _A_LITTLE = re.compile(r"\ba (?:little|tiny|wee)(?: bit)?$|\ba bit$")  # a scroll that "more" may follow
 _SEARCH_PRONOUN = re.compile(rf"\b(?:and\s+(?:{PRESS_VERBS}|{NAV_VERBS}|{SEARCH_VERBS})|then|it|them|this|that)\b")
 _NEEDS_THOUGHT = re.compile(r"\b(?:and then|then|so that|which|if|because|but)\b|[;:?]")
-_CLAUSE_BREAK = re.compile(r"\s*(?:;|,?\s*\b(?:and\s+)?then\b)\s*", re.IGNORECASE)
-_CONDITION = re.compile(r"\b(?:if|when|whenever|unless|until|once|after|before|while|don.?t|do not|never)\b", re.IGNORECASE)
 _SEARCH_RAW = re.compile(rf"\b{SEARCH_VERBS}\s+(.+?)(?:[\s,]+please)?[\s.!]*$", re.IGNORECASE)
-_PLACE = re.compile(r"^(.+?)\s+in\s+(my\s+)?(\w+(?:\s\w+)?)$", re.IGNORECASE)
 _SETTINGS_ASK = re.compile(r"(?:open|show|go to|abre|muestra|ve a|ir a)(?: (?:the|my|el|mi))? (?:settings|preferences|preferencias|ajustes|configuracion)")
-_PLAIN_QUERY = re.compile(r"\w+(?:[ '\-]\w+)*")  # words only: no address, no scheme
 _NO_KINDS: frozenset[str] = frozenset()
 _ROLE_KINDS = {"AXTab": frozenset({"tab"})}
 _TITLE_END = re.compile(r"\s+[-|–—]\s+")  # a page title ends in its site: "Inbox (3) - Gmail"
 _HINT = re.compile(r"\s*(?:\([^()]{1,12}\)|\bkeyboard shortcut \S+)\s*$", re.IGNORECASE)  # "Pause (k)": the key it shows is not its name
-_BARE = frozenset({"skip"})  # a player's one button, said alone
 _HISTORY = {"undo": "undo", "deshacer": "undo", "deshaz": "undo", "redo": "redo", "rehacer": "redo", "rehaz": "redo"}
 _COUNT = re.compile(r"^\(\d+\)\s*")
-PAGE_MENUS = frozenset({"history", "historial", "bookmarks", "marcadores", "open recent", "abrir recientes"})  # lists of pages, not commands
 
 
 @dataclass(frozen=True)
@@ -126,17 +128,17 @@ def find(text: str, *, table: ElementTable | None = None, menu: Sequence[dict] =
                 return Reflex(tuple(instant.plan(intent, *size, pointer)), "instant", not (_more_may_follow(words, text, last_scroll, now) or quick.is_search(intent)))
             except instant.InstantError as exc:
                 return Reflex((), "instant", False, str(exc))
-    if _NEEDS_THOUGHT.search(text.lower()):
-        return None
+    if (family := families.find(families.Said(text, words, table, menu, app, size, pointer, last_scroll, now))) or _NEEDS_THOUGHT.search(text.lower()):
+        return family  # a family's answer, else None: a request that needs thought is Claude's
     if _in_browser(app) and article.asked(words) and (said := article.lines(table)):
         return Reflex(said, "read", False)  # the Mac voice reads the paragraphs on screen
     if words in FOCUS_SEARCH_WORDS:
-        return _search_field(table, None)
+        return field_search._search_field(table, None)
     if _SEARCH_VERB.match(words):
         raw = _SEARCH_RAW.search(text)
-        query = _search_query(words) and raw and _without_place(quick.asked_for(raw.group(1)), app)
-        return _search_field(table, query, app, menu) if query else None
-    return _press(table, menu, words)
+        query = field_search._search_query(words) and raw and field_search._without_place(quick.asked_for(raw.group(1)), app)
+        return field_search._search_field(table, query, app, menu) if query else None
+    return _press(table, menu, words, app)
 
 
 def _on_site(words: str, text: str, app: str | None, table: ElementTable | None) -> instant.Intent | None:
@@ -188,28 +190,7 @@ def _own_settings(words: str, table: ElementTable | None, menu: Sequence[dict], 
     """"open settings" opens the Settings of the app in front when it has them; "open system settings" is the Mac's. Finder is the desktop: the Mac's."""
     if not _SETTINGS_ASK.fullmatch(words) or _norm(app or "") == "finder":
         return None
-    return _press(table, menu, "settings")
-
-
-def clauses(text: str) -> list[str]:
-    """Split a request at "then" and ";": "open Notes then make a note" -> two clauses.
-
-    A request with a condition ("if", "until", "don't"...) stays whole: its command never runs alone.
-    """
-    if _CONDITION.search(text):
-        return [text.strip()] if text.strip() else []
-    parts = (part.strip() for part in _CLAUSE_BREAK.split(text))
-    said = [part for part in parts if part]
-    return [_in_new_tab(part) if i and _ASKS_TAB.fullmatch(_norm(said[i - 1])) else part for i, part in enumerate(said)]
-
-
-_ASKS_TAB = re.compile(r"(?:open |abre )?(?:a |una )?(?:new tab|nueva pesta[ñn]a|pesta[ñn]a nueva)")
-
-
-def _in_new_tab(part: str) -> str:
-    """"New tab, then go to youtube": a site he names next opens there, never in a tab that shows it already."""
-    opens = re.sub(r"^(?:go to|ve a|ir a)\s+", "open ", part, flags=re.IGNORECASE)
-    return opens if instant.match(opens) else part
+    return _press(table, menu, "settings", app)
 
 
 def _norm(text: str) -> str:
@@ -226,66 +207,11 @@ def _phrase(text: str) -> _Phrase:
     return _Phrase(tuple(w for w in said if w not in STOP_WORDS) or tuple(said), frozenset(KINDS[w] for w in soft if w in KINDS), soft)
 
 
-def _without_place(query: str, app: str | None) -> str:
-    """"dune in my notes" -> "dune": the app he names is where the field is, not part of the search; "in Mail" only in Mail."""
-    place = _PLACE.match(query)
-    return place[1] if place and (place[2] or _norm(place[3]) == _norm(app or "")) else query
-
-
-def _search_query(words: str) -> str | None:
-    match = _SEARCH_QUERY.match(words)
-    if match is None:
-        return None
-    query = match.group(1)
-    if len(query.split()) > MAX_SEARCH_WORDS or _SEARCH_PRONOUN.search(query):
-        return None
-    return query
-
-
-def _search_field(table: ElementTable | None, query: str | None, app: str | None = None, menu: Sequence[dict] = ()) -> Reflex | None:
-    """Focus the one search field on screen, or type the query into it."""
-    field = _only_search_field(table)
-    if field is None:
-        return None
-    n, el = field
-    if el.get("enabled") is False:
-        return None
-    if query is None:
-        return Reflex((f"focus #{n}",), "element", early=True)
-    line = f"type #{n} {quote(query)}"
-    return Reflex((line, *_submit(line, query, table, app, menu)), "element", early=False)
-
-
 def _in_browser(app: str | None) -> bool:
     return re.sub(r"[^a-z0-9]", "", (app or "").lower()) in BROWSERS
 
 
-def _submit(line: str, query: str, table: ElementTable | None, app: str | None, menu: Sequence[dict]) -> tuple[str, ...]:
-    """Return after a query typed in a browser's bar, so it runs; never for an address, and only when the guard lets Return run without asking.
-
-    Other apps filter as he types, and a Return there would open the top hit.
-    """
-    if not _in_browser(app) or not _PLAIN_QUERY.fullmatch(query):
-        return ()
-    typed, enter = parse_line(line, elements=table), parse_line("press return")
-    return ("press return",) if offline_verdict(enter, app=app, table=table, after=typed, menu=menu).action == "allow" else ()
-
-
-def _only_search_field(table: ElementTable | None) -> tuple[int, dict] | None:
-    if table is None:
-        return None
-    fields = [(n, el) for n, el in table.elements.items() if _is_search_field(el)]
-    return fields[0] if len(fields) == 1 else None
-
-
-def _is_search_field(el: dict) -> bool:
-    role = el.get("role")
-    if role in SEARCH_ROLES:
-        return True
-    return role in TEXT_ROLES and "search" in _norm(element_name(el)).split()
-
-
-def _press(table: ElementTable | None, menu: Sequence[dict], words: str) -> Reflex | None:
+def _press(table: ElementTable | None, menu: Sequence[dict], words: str, app: str | None = None) -> Reflex | None:
     if not all(isinstance(item, dict) for item in menu):
         return None
     target_words = _verb_object(words)
@@ -295,19 +221,15 @@ def _press(table: ElementTable | None, menu: Sequence[dict], words: str) -> Refl
     roles = set().union(*(ROLE_WORDS[w] for w in target_words.split() if w in ROLE_WORDS))
     elements = _element_options(table)
     shown = {option.key for option in elements}
-    options = elements + [o for o in map(_menu_option, menu) if o.key not in shown]
-    options = [o for o in options if o.role != "AXLink" and _skip_ad(o)] if words in _BARE else options  # "Skip navigation" is not the player's Skip
-    spoken = list(dict.fromkeys((target, _phrase(words))))
-    owners = _owners(options) if _VERB_OBJECT.match(words) or words in _BARE else {}  # a short name needs a verb: a bare word is not a request
+    options = elements + [o for o in map(menu_options._menu_option, menu) if o.key not in shown]
+    options = choices.keep(options, words, app, table)
+    spoken = respoken.forms(target, words, app)
+    owners = _owners(options) if _VERB_OBJECT.match(words) or words in choices.BARE else {}  # a short name needs a verb: a bare word is not a request
     aliases = frozenset().union(*(_ALIASES.get(" ".join(p.words), ()) for p in spoken))
     best = _pick(options, spoken, aliases, roles, owners) or _history(target, options)  # a page's own Undo (Gmail's undo send) wins
     if best is None or best.lines is None or not best.enabled:
         return None
     return Reflex(best.lines, best.kind, best.early)
-
-
-def _skip_ad(option: _Option) -> bool:
-    return option.named.words[:1] == ("skip",) and set(option.named.words[1:]) <= {"ad", "ads"}
 
 
 def _history(spoken: _Phrase, options: list[_Option]) -> _Option | None:
@@ -342,32 +264,6 @@ def _element_option(n: int, el: dict) -> _Option:
         lines=(f"{'focus' if focus else 'press'} #{n}",) if role in ACTIONABLE else None,
         early=focus or role == "AXTab",
     )
-
-
-def _menu_option(item: dict) -> _Option:
-    path, keys = item.get("path"), item.get("keys")
-    name = str(path[-1]) if isinstance(path, list) and path else ""
-    combo = parse_combo(keys) if isinstance(keys, str) else None
-    lines = (f"press {'+'.join(combo)}",) if combo and not judge_name(name) else _menu_path_line(path) if not keys else None
-    return _Option(
-        kind="menu",
-        role=MENU_ROLE,
-        name=name,
-        named=(named := _phrase(name)),
-        key=_key(named),
-        enabled=item.get("enabled") is True,
-        lines=lines,
-        early=False,
-    )
-
-
-def _menu_path_line(path: object) -> tuple[str, ...] | None:
-    """`menu "File > Export as PDF…"` for an item with no shortcut; the guard still judges every title on the path."""
-    if not (isinstance(path, list) and len(path) > 1 and all(isinstance(t, str) and t.isprintable() and ">" not in t for t in path)):
-        return None
-    if _norm(path[0]) in PAGE_MENUS or any(judge_name(t) for t in path):
-        return None
-    return (f"menu {quote(' > '.join(path))}",)
 
 
 def _pick(options: list[_Option], phrases: list[_Phrase], aliases: frozenset[tuple[str, ...]], roles: set[str],
@@ -424,10 +320,6 @@ def _loose_and_risky(option: _Option, spoken: _Phrase, short: bool = False) -> b
     return bool(verdict if short else verdict and verdict.auto) or not CLOSING.isdisjoint(option.named.words)
 
 
-def _stem(word: str) -> str:
-    return word.removesuffix("s")
-
-
 def _owners(options: list[_Option]) -> dict[str, set]:
     """Which things carry each word in their names."""
     owners: dict[str, set] = {}
@@ -456,44 +348,3 @@ def _alias_tables() -> tuple[dict[str, frozenset[tuple[str, ...]]], dict[str, in
 
 _ALIASES, _GROUP = _alias_tables()
 _EXACT = _Phrase((), _NO_KINDS, _NO_KINDS)  # said with no word skipped
-
-
-def _match_score(words: Sequence[str], name_words: Sequence[str]) -> float:
-    """1.0 exact, 0.9 one slipped letter, 0.55 to 1.0 when every spoken word is in the name, else 0."""
-    if not words or not name_words:
-        return 0.0
-    said, named = "".join(words), "".join(name_words)
-    if said == named:
-        return 1.0
-    if len(said) >= 6 and _one_slip(said, named):
-        return 0.9
-    if not _each_word_found(words, name_words):
-        return 0.0
-    return 0.55 + 0.45 * (len(words) / len(name_words))
-
-
-def _each_word_found(words: Sequence[str], name_words: Sequence[str]) -> bool:
-    unused = list(name_words)
-    for word in words:
-        match = next((u for u in unused if _same_word(word, u)), None)
-        if match is None:
-            return False
-        unused.remove(match)
-    return True
-
-
-def _same_word(a: str, b: str) -> bool:
-    return a == b or a + "s" == b or b + "s" == a
-
-
-def _one_slip(a: str, b: str) -> bool:
-    """One letter changed, swapped with its neighbour, dropped or added inside: "deleted" is not "delete"."""
-    if abs(len(a) - len(b)) > 1:
-        return False
-    if len(a) == len(b):
-        diff = [i for i, (x, y) in enumerate(zip(a, b)) if x != y]
-        return len(diff) == 1 or (len(diff) == 2 and diff[1] - diff[0] == 1 and a[diff[0] : diff[1] + 1][::-1] == b[diff[0] : diff[1] + 1])
-    short, long = sorted((a, b), key=len)
-    if len(long) - len(short) != 1 or long.startswith(short) or long.endswith(short):
-        return False
-    return any(long[:i] + long[i + 1 :] == short for i in range(1, len(long) - 1))

@@ -23,6 +23,7 @@ from ..commands import (
 )
 from ..elements import ElementStore, ElementTable
 from ..instant import SITES
+from ..safety.gate import SAFE_COMBOS, SAFE_KEYS
 from ..safety.offline import opens_bar
 from . import names
 
@@ -39,6 +40,26 @@ AGAIN_KEYS = {"up", "down", "left", "right", "pageup", "pagedown", "tab", "delet
 GEOMETRY = {"x", "y", "w", "h"}  # where an element is, not what it shows
 NOTHING = "That did nothing: the screen is the same as before. Do something else, or say done."
 STOPPED = "I tried that twice and nothing changed, so I stopped."
+
+
+APP_SWITCH = ({"cmd", "tab"}, {"cmd", "space"}, {"cmd", "shift", "tab"}, {"control", "up"}, {"cmd", "shift", "5"})  # may bring another app forward
+
+
+def keeps_app(before: Command | None) -> bool:
+    """True when the step before could not change the front app or its menu: nothing, a scroll, or a safe key that is not an app switch."""
+    if before is None or before.verb == "scroll":
+        return True
+    keys = set(before.args.get("keys") or ())
+    return before.verb == "press" and not keys & {"space", "return"} and keys not in APP_SWITCH and (keys <= SAFE_KEYS or keys in SAFE_COMBOS)
+
+
+def list_free(cmd: Command, before: Command | None) -> bool:
+    """A scroll, an `open` or a plain key the guard never judges by the element list (not Return or Space) may run on the old list,
+    unless the step before could change the app: the guard reads that app and its menu from the list, which is not here yet."""
+    keys = set(cmd.args.get("keys") or ())
+    if not keeps_app(before):
+        return False
+    return cmd.verb in ("scroll", "open") or (cmd.verb == "press" and not keys & {"space", "return"} and (keys <= SAFE_KEYS or keys in SAFE_COMBOS))
 
 
 async def fresh(store: ElementStore, seen: int, stopped: Callable[[], bool]) -> None:

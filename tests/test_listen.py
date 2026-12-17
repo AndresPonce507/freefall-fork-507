@@ -273,6 +273,31 @@ def test_only_harmless_lines_may_run_before_the_words_are_settled():
         assert not harmless(line, screen), line
 
 
+def test_page_keys_and_new_tab_run_early():
+    chrome = Screen(640, 400, None, (), "Google Chrome")
+    for said in ("page down", "page up", "new tab", "go to the bottom"):
+        assert (listen.step(said, chrome).early, listen.step(said, chrome).kind) == (True, "quick"), said  # the 0.25 s wait
+
+
+def test_cmd_down_is_early_only_in_a_browser():
+    for app in ("Google Chrome", "Safari", "Finder", "Mail"):  # Finder: cmd+down opens the selected item
+        assert harmless("press cmd+down", Screen(640, 400, None, (), app)) is (app in ("Google Chrome", "Safari")), app
+
+
+def test_bare_baja_waits_for_the_object(monkeypatch):
+    use_claude(monkeypatch, Spy(delay_s=1.0))
+
+    async def run():
+        async with running_brain() as mac:
+            await say(mac, "u1", "Baja")
+            await asyncio.sleep(0.4)  # "baja el volumen" may follow: no notch yet
+            await say(mac, "u1", "Baja el volumen", final=True)
+            await asyncio.sleep(0.8)
+            assert scrolls(mac) == []
+    asyncio.run(run())
+    assert listen.first_wait("sube un poco") > listen.first_wait("scroll down") == listen.first_wait("baja la pagina")
+
+
 def test_at_real_speed_a_scroll_starts_at_once_and_goes_no_further_than_he_said(monkeypatch):
     claude = Spy(delay_s=1.0)
     use_claude(monkeypatch, claude)

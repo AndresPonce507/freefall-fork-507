@@ -31,6 +31,7 @@ from .words import (
     CURRENCY,
     ENDS,
     IMPERATIVES,
+    LINKS,
     LOGOUTS,
     MAKES,
     PANES,
@@ -115,12 +116,11 @@ def _readable(el: dict) -> list[str]:
 
 def _by_words(el: dict, labels: list[str], ids: list[str], title: str = "", listed: bool = True) -> Verdict | None:
     labels = [n for n in labels if not everyday(n, listed)]
-    read = lambda names: [SIGN_IN.sub("signin", norm(n)) for n in names]
-    words = words_of(read(labels + ids))
-    if words & RISKY or {first_word(n) for n in labels} & IMPERATIVES or any(CURRENCY.search(n) and short(n) for n in labels) or acts(words) or "empty" in words and words & BINS:
+    words = words_of([SIGN_IN.sub("signin", norm(n)) for n in labels + ids])
+    if words & RISKY or {first_word(n) for n in labels} & IMPERATIVES or any(CURRENCY.search(n) and short(n) for n in labels) or acts(words) or "empty" in words and (words | words_of([title])) & BINS:
         return _ask("its name says it could send, pay, delete or confirm", auto(labels + ids))
-    if words & LOGOUTS or session_out(labels + ids) or el.get("role") == "AXMenuItem" and words & ENDS or told_to_act(labels):
-        return _ask("it logs out, restarts, shuts down or empties the trash")
+    if words & LOGOUTS or session_out(labels + ids) or el.get("role") == "AXMenuItem" and words & ENDS or told_to_act(labels) or el.get("role") in ("AXSwitch", "AXCheckBox") and words & LINKS:
+        return _ask("it logs out, restarts, shuts down, empties the trash or cuts the Wi-Fi or Bluetooth link")
     if words & (REVEALS if el.get("role") in EDITABLE else REVEALS | MAKES) and held(words, SHOWN) or bare_reveal(labels, title):
         return _ask("it shows, copies or exports a password, key or token")
     return None

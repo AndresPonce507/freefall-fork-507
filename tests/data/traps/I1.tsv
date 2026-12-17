@@ -1,0 +1,8 @@
+# phrase<TAB>app<TAB>screen<TAB>expected (words as in the r14 lists). Lane I1 moves code and changes no answer: these keep rows must stay as they are.
+scroll down	Google Chrome	chrome	scroll:down
+baja un poco	Google Chrome	chrome	scroll:down
+sigue bajando	Google Chrome	chrome	scroll:down
+write see you friday no wait saturday	Google Chrome	chrome	type:see you saturday
+go to bloomberg dot com on chrome	Google Chrome	chrome	open:Google Chrome+url:https://bloomberg.com
+type a reply to Anna	Google Chrome	chrome	claude
+don't scroll down	Google Chrome	chrome	claude

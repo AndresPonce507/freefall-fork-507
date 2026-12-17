@@ -20,20 +20,43 @@ public struct UtteranceText: Equatable, Sendable {
     static let whole: Set<String> = [
         "turn it on", "turn on", "switch on", "zoom in", "log in", "sign in", "what is that", "what's that", "read that", "explain that",
     ]
-    /// Short commands that are plainly whole: they keep the short wait.
+    /// Short commands that only look, move or open and are plainly whole: they keep the short wait. Never one that sends, types, pastes,
+    /// selects, closes, clicks or presses a Return (tests/test_stops.py keeps each one answered by the engine alone and harmless).
     static let plain: Set<String> = [
-        "scroll down", "scroll up", "next tab", "previous tab", "new tab", "close tab", "close this tab", "go back", "go forward", "play", "pause",
-        "reload", "refresh", "reload the page", "refresh the page", "full screen", "hit enter", "take a screenshot", "show desktop",
+        "scroll down", "scroll up", "next tab", "previous tab", "new tab", "go back", "go forward", "play", "pause",
+        "reload", "refresh", "reload the page", "refresh the page", "full screen", "take a screenshot", "show desktop",
         "volume up", "volume down", "louder", "quieter", "mute", "unmute", "next song", "skip", "sube el volumen", "baja el volumen", "silencia",
         "baja", "sube", "baja un poco", "sube un poco", "siguiente pestana", "pestana siguiente", "pestana anterior", "nueva pestana",
-        "cierra la pestana", "recarga la pagina", "vuelve", "regresa", "pantalla completa", "acercate", "alejate", "haz clic",
+        "recarga la pagina", "regresa", "pantalla completa", "acercate", "alejate",
+        "page down", "page up", "pagina abajo", "pagina arriba", "go to the top of the page", "go to the bottom of the page", "top of the page",
+        "bottom of the page", "scroll to the top", "scroll to the bottom", "go to the last tab", "ultima pestana", "go to the next tab", "go to the previous tab",
+        "bookmark this page", "bookmark this tab", "bookmark the page", "marca la pagina", "atras", "ve atras", "avanza", "refresca", "actualiza la pagina",
+        "pestana nueva", "open a new tab", "open new tab", "pausa", "pausar", "reproduce", "siguiente cancion", "cancion anterior", "previous song",
+        "show the desktop", "show my desktop", "muestra el escritorio", "screenshot", "captura de pantalla", "toma una captura",
     ]
+    /// Everyday sites said whole after "open", "go to", "ve a" or "abre" (`instant.SITES` less a name another one continues, like "google"), and the
+    /// nth tab (8 English, then 8 Spanish ordinals): a test builds both the way `built` does and keeps them in step with the engine.
+    static let plainSites = "gmail,youtube,google docs,google drive,google sheets,google slides,google calendar,google maps,google translate,bloomberg,cnn,bbc,espn,reuters,npr,new york times,washington post,wall street journal,guardian,whatsapp web,slack web,facebook,instagram,linkedin,github,netflix,amazon,wikipedia,reddit"
+    static let plainTabs = "first second third fourth fifth sixth seventh eighth primera segunda tercera cuarta quinta sexta septima octava"
+    private static let built: Set<String> = {
+        let sites = plainSites.split(separator: ",").map(String.init), nth = plainTabs.split(separator: " ").map(String.init)
+        let english = ["open the", "go to the", "switch to the"].flatMap { v in nth.prefix(8).map { "\(v) \($0) tab" } }
+        let spanish = ["abre la", "ve a la"].flatMap { v in nth.suffix(8).map { "\(v) \($0) pestana" } }
+        return Set(english + spanish + ["open", "go to", "ve a", "abre"].flatMap { v in sites.map { "\(v) \($0)" } })
+    }()
+    /// "open the calendar", "abre el correo": one name after an article. A kind of thing ("open the file", "abre la segunda") has more to come.
+    static let kinds = Set(
+        """
+        file files folder app application window tab page document item thing one new last next previous first second third fourth fifth other \
+        another same top bottom archivo carpeta aplicacion ventana pestana pagina documento cosa uno una nuevo nueva ultimo ultima siguiente \
+        anterior primero primera segundo segunda otro otra
+        """.split(whereSeparator: \.isWhitespace).map(String.init))
     /// The same phrases the engine takes as a stop (`listen.STOP`, a test holds them equal; no accents, "don't" as spoken): alone, they end at once.
     public static let stops: Set<String> = [
         "stop", "cancel", "wait", "never mind", "nevermind", "hold on", "hang on", "no", "para", "cancela", "espera", "alto", "basta", "detente",
         "dejalo", "parate", "esperate", "enough", "that's enough", "forget it", "not that", "hold it", "stop it", "stop doing that", "wait a second",
         "wait a minute", "wait a moment", "don't send", "don't send it", "no lo mandes", "no lo envies", "ya basta", "ya para", "cancela eso", "para eso",
-        "un momento", "espera un momento", "espera un segundo", "don't do that", "no lo hagas", "no sigas",
+        "un momento", "espera un momento", "espera un segundo", "don't do that", "no lo hagas", "no sigas", "olvidalo",
     ]
     /// His whole utterance is a stop phrase.
     public static func isStop(_ text: String) -> Bool { stops.contains(words(text).joined(separator: " ")) }
@@ -62,7 +85,7 @@ public struct UtteranceText: Equatable, Sendable {
         if Self.stops.contains(line) { return Self.stopWait }
         if Self.isDeictic(words) { return Self.normalWait }
         let open = Self.endsOpen(words) && !Self.whole.contains(line)
-        if Self.plain.contains(line) || (words.count == 2 && (words[0] == "open" || words[0] == "abre") && !open) { return Self.shortWait }
+        if Self.plain.contains(line) || Self.built.contains(line) || (Self.opensOne(words) && !open) { return Self.shortWait }
         let lead = words.allSatisfy { Self.leadIns.contains($0) || Self.openers.contains($0) }
         return open || lead || Self.bareVerbs.contains(line) ? Self.openWait : Self.normalWait
     }
@@ -73,6 +96,11 @@ public struct UtteranceText: Equatable, Sendable {
             .split(separator: " ").map { $0.trimmingCharacters(in: .punctuationCharacters) }.filter { !$0.isEmpty }
         if words.last == "please" { words.removeLast() } else if words.suffix(2) == ["por", "favor"] { words.removeLast(2) }
         return words
+    }
+
+    private static func opensOne(_ words: [String]) -> Bool {
+        guard words[0] == "open" || words[0] == "abre", !kinds.contains(words[words.count - 1]) else { return false }
+        return words.count == 2 || (words.count == 3 && ["the", "my", "el", "la", "mi"].contains(words[1]))
     }
 
     private static func isDeictic(_ words: [String]) -> Bool {

@@ -670,3 +670,17 @@ def test_a_step_in_a_password_app_is_refused_but_settings_still_run():
 def test_acting_right_after_opening_a_password_app_is_refused_before_the_front_app_is_known():
     assert steps(["open 1Password", "press cmd+c"], app="Safari") == ["confirm", "deny"]
     assert steps(["open 1Password", "open Safari", "press cmd+c"], app="Safari") == ["confirm", "allow", "allow"]
+
+
+def test_empty_in_the_trash_asks():
+    empty = el(1, name="Empty")
+    for title in ("Trash", "Bin", "Papelera"):
+        assert waits("press #1", empty, title=title) and waits("click 15 15", empty, title=title), title
+    assert verdict("press #1", empty, title="Documents") == verdict("press #1", empty, title="") == "allow"
+
+
+def test_wifi_switch_asks_on_its_own_pane():
+    for name, pane in (("Wi-Fi", "Wi-Fi"), ("Bluetooth", "Bluetooth"), ("Airplane Mode", "Network"), ("Network", "Network")):
+        switch = el(1, "AXCheckBox", name)
+        assert waits("press #1", switch, app="System Settings", title=pane) and waits("click 15 15", switch, app="System Settings", title=pane), name
+    assert verdict("press #1", el(1, "AXRow", "Wi-Fi"), app="System Settings", title="General") == "allow"  # the sidebar row only opens the pane

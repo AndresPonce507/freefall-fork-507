@@ -203,7 +203,7 @@ class Ears(typed.Typed):
         if len(parts) > 1:
             waits = [(0.0, "first")]  # a clause another one follows is said
         elif st and st.kind == "scroll":
-            waits = [(QUICK_S, "first"), (SETTLE_S, "rest")]  # one notch at once, the rest when the words stay
+            waits = [(listen.first_wait(parts[0]), "first"), (SETTLE_S + 0.01, "rest")]  # one notch at once, the rest when the words stay
         else:
             waits = [(QUICK_S if st and st.kind == "quick" else SETTLE_S, "first")]
         loop = asyncio.get_running_loop()

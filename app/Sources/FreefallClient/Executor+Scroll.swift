@@ -29,7 +29,9 @@ struct ScrollEnv {
     var stack: (pid_t) -> [StackedWindow] = { Executor.liveStack(pid: $0) }
     var warp: (CGPoint) -> Void = { CGWarpMouseCursorPosition($0) }
     var sleep: (Double) -> Void = { usleep(UInt32($0 * 1_000_000)) }
-    /// A page is looked at again every `poll` seconds until it is seen moved, for at most `settle` seconds.
+    /// A page is first looked at after `first` seconds (a notch is posted in 8 ms and most pages show it by then), then every `poll` seconds
+    /// until it is seen moved, for at most `settle` seconds.
+    var first = 0.03
     var poll = 0.1
     var settle = 1.2
 }
@@ -131,18 +133,20 @@ extension Executor {
         return Array(out.dropLast())
     }
 
-    /// Looks at the page again every `poll` seconds until it is judged moved, for at most `settle` seconds, so a page that moved at
+    /// Looks at the page after `first` seconds, then every `poll` seconds until it is judged moved, for at most `settle` seconds, so a page that moved at
     /// once answers at once and a slow one is not given up on (nor scrolled a second way) too soon. Nothing to compare: no wait.
     func watch(_ spot: ScrollSpot, before: ScrollReading, down: Bool?) -> (ScrollJudgement, ms: Int) {
         guard !before.isEmpty else { return (ScrollJudgement(), 0) }
-        let start = clock.now(), polls = max(1, Int((scroll.settle / scroll.poll).rounded(.up)))
-        var j = ScrollJudgement(), n = 0
+        let start = clock.now(), polls = max(1, Int((scroll.settle / scroll.poll).rounded(.up))) + 1
+        var j = ScrollJudgement(), n = 0, slept = 0.0
         repeat {
-            scroll.sleep(scroll.poll)
+            let wait = n == 0 ? scroll.first : scroll.poll
+            scroll.sleep(wait)
+            slept += wait
             n += 1
             j = Self.judge(before, spot.look(), page: spot.frame ?? .infinite, down: down)
         } while j.verdict != .moved && n < polls && clock.now() - start < scroll.settle && !openStop.isStopped
-        return (j, Int((max(Double(n) * scroll.poll, clock.now() - start) * 1000).rounded()))
+        return (j, Int((max(slept, clock.now() - start) * 1000).rounded()))
     }
 
     /// Did the page move the scroll's way (down: pieces rise; no direction: any way)? Only pieces really in view count, before or

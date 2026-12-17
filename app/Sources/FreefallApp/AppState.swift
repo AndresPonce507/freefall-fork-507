@@ -508,7 +508,7 @@ extension Step {
     static func words(for line: String) -> String {
         guard let c = CommandParser.parse(line)?.command else { return line }
         switch c {
-        case .type(let t): return "Typed \"\(t)\""
+        case .type(let t), .typeElement(_, let t): return "Typed \"\(t)\""
         case .click: return "Clicked"
         case .double: return "Double-clicked"
         case .press(let k): return "Pressed \(k.joined(separator: "+"))"
@@ -521,7 +521,6 @@ extension Step {
         case .inspect: return "Looked closer"
         case .readBack: return "Read the draft back"
         case .pressElement: return "Pressed"
-        case .typeElement(_, let t): return "Typed \"\(t)\""
         case .focusElement: return "Focused"
         case .open(let name): return "Opened \(name)"
         case .pointAt(_, _, let l), .pointElement(_, let l): return l.isEmpty ? "Pointed" : "Pointed at \"\(l)\""

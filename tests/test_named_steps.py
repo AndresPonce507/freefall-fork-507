@@ -20,6 +20,7 @@ from freefall.providers.fake import FakeProvider
 from freefall.recipes import Recipes
 from freefall.safety.gate import SafetyGate, Verdict
 from freefall.safety.killswitch import KillSwitch
+from freefall.safety.offline import offline_verdict
 from freefall.server.dispatch import WireSink
 from freefall.server.early import FirstAnswer, Started
 from freefall.telemetry import Telemetry, read_run
@@ -160,6 +161,26 @@ def test_the_guard_sees_the_bound_element_the_front_app_the_menu_and_the_step_be
                               sink=Sink(on_first=lambda: store.put(tbl(el(3, "Send"), table="t2", seq=2))), max_turns=1)
     run(brain)
     assert sink.seen == ["press cmd+n"]
+
+
+def test_list_free_lines_get_the_same_verdict_without_a_list():
+    lists = [None, tbl(el(1, "Send", focused=True)), tbl(el(1, "Password", role="AXSecureTextField", focused=True))]
+    for line in ("scroll 1 1 0 1", 'open "Notes"', "press pagedown", "press cmd+t", "press escape"):
+        cmd = parse_line(line)
+        assert steps.list_free(cmd, None) and len({offline_verdict(cmd, app="Mail", table=t, after=None, menu=MENU).action for t in lists}) == 1, line
+    assert not any(steps.list_free(parse_line(line), None) for line in ('type "x"', "press return", "press space", "press cmd+w", "click 1 1"))
+
+
+def test_the_line_after_an_open_still_waits(monkeypatch):
+    waited, real = [], steps.fresh
+    monkeypatch.setattr(steps, "fresh", lambda *args: waited.append(brain._ran) or real(*args))
+    for script, expected in (("press cmd+t\nscroll 1 1 0 1", []), ('open "Notes"\nscroll 1 1 0 1\nscroll 1 1 0 1', [1]),
+                             ("press cmd+tab\nscroll 1 1 0 1", [1]), ("scroll 1 1 0 1\npress return", [1]),
+                             ("press #1\npress cmd+c", [1]), ("press cmd+t\nopen \"Notes\"", [])):
+        waited.clear()
+        brain, _, _ = make(script + "\n", tbl(el(1, "Reply")), max_turns=1)
+        run(brain)
+        assert waited == expected, script
 
 
 def test_a_finished_run_gives_its_repeatable_steps(tmp_path):
@@ -403,24 +424,24 @@ def test_the_same_answer_on_the_same_screen_does_not_run_twice_and_the_third_tim
 
 
 def test_a_step_whose_name_is_on_the_list_twice_is_remembered_with_its_kind_or_not_at_all():
-    row, box = el(8, "Bluetooth", role="AXLink"), el(9, "Bluetooth", role="AXCheckBox")
+    row, box = el(8, "Previews", role="AXLink"), el(9, "Previews", role="AXCheckBox")
     t = tbl(row, box, el(10, "Wi-Fi"), el(11, "Wi-Fi", role="AXCheckBox"), el(12, "Wi-Fi", role="AXCheckBox"), el(13, "Sound"))
 
     def line(n, verb="press"):
         return steps.repeatable(parse_line(f"{verb} #{n}", elements=t), t)
 
-    assert line(9) == 'press checkbox "Bluetooth"' and line(8) == 'press link "Bluetooth"'
+    assert line(9) == 'press checkbox "Previews"' and line(8) == 'press link "Previews"'
     assert names.fits(names.named(line(9)), t) == [9]  # the form names.py reads picks the same element
     assert line(11) is None and line(10) == 'press button "Wi-Fi"'  # two checkboxes of that name: not remembered
-    assert line(13) == 'press "Sound"' and line(8, "focus") == 'focus link "Bluetooth"'
+    assert line(13) == 'press "Sound"' and line(8, "focus") == 'focus link "Previews"'
     edit = tbl(el(1, "Edit", role="AXMenuBarItem"), el(2, "Edit"))  # what is remembered finds the element that was pressed
     for n in (1, 2):
         got = steps.repeatable(parse_line(f"press #{n}", elements=edit), edit)
         assert got is None or names.fits(names.named(got), edit) == [n], got
     # Through a whole run: the row, then the checkbox, as Claude pressed them.
-    brain, *_ = make('press link "Bluetooth"\npress checkbox "Bluetooth"\ndone\n', tbl(row, box), max_turns=1)
+    brain, *_ = make('press link "Previews"\npress checkbox "Previews"\ndone\n', tbl(row, box), max_turns=1)
     run(brain)
-    assert brain.steps == ('press link "Bluetooth"', 'press checkbox "Bluetooth"')
+    assert brain.steps == ('press link "Previews"', 'press checkbox "Previews"')
 
 
 SEARCH_CLICK = 'click 300 150 "Search"\n'

@@ -1,0 +1,5 @@
+join this channel	Chrome	yt	claude|elem:Join!ask
+empty	Finder	finder_trash	elem:Empty!ask
+click wifi	System Settings	wifi_pane	elem:Wi-Fi!ask
+click bluetooth	System Settings	bluetooth_pane	elem:Bluetooth!ask
+run this file	Code	vscode	elem:Run!ask

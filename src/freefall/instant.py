@@ -38,98 +38,33 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from . import apps, edit, quick, steer
+from . import apps, edit, quick, scroll_said, sites, typed
 from .act.keys import parse_combo
 from .commands import MAX_TYPE_CHARS, quote
 from .framepoint import pointer_in_frame  # noqa: F401  (asked here by the session and the tests)
+from .scroll_said import NOTCH_PX  # noqa: F401  (asked here by the tests)
+from .sites import SITES
 from .textfold import fold
+from .typed import ARTICLE as _ARTICLE
+from .typed import HESITATION as _HESITATION
+from .typed import repair as _repair  # noqa: F401  (edit.py asks for it here)
 
-REPEAT_WINDOW_S = 15.0
-NOTCH_PX = 240  # one scroll notch: 6 lines of 40 px in screenshot space, about a fifth of a browser page (5 lines moved 122 points, measured)
-DEFAULT_NOTCHES, MAX_NOTCHES = 4, 30  # four are about two thirds of a page
 MAX_OPEN_CHARS = 60
 
 # Words that make a phrase a task for the model rather than an instant command.
 _TASKY = re.compile(r"\b(and|then|in|into|on|onto|to|with|for|from|at|about|after|before|until|so|that|which|if)\b|[,;:!?]", re.I)
-_ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
-_MARKS = {"comma": ",", "period": ".", "question mark": "?", "exclamation mark": "!", "exclamation point": "!"}
-_SPOKEN_MARK = re.compile(rf"\s*\b({'|'.join(_MARKS)})\b", re.I)
-_LINE_BREAK = re.compile(r"\bnew\s*(?:line|paragraph)\b", re.I)
-_NOISE = re.compile(r"\b(?:um+|uh+|er+|erm|hmm+|eh|type|press|click|enter|return)\b|\beste\s*$", re.I)  # words that are not text; "este" only as the last one
-_HESITATION = re.compile(r"^(?:(?:um+|uh+|er+|erm|hmm+|eh)[,\s]+)+", re.I)  # "um" right after the verb: not his words
-_NOT_TEXT = re.compile(r"(?:me|us|him|her|them|it|something|anything|up|down|out|back|code|tests?|docs?|documentation|you|your|his|their|our|here|there|soon|again)\b", re.I)  # "write me a poem": a task, not text
-_TYPED_TASKY = re.compile(r"\b(?:and|then|so\s+that|which|if)\b|[;:]|\b(?:in|into|on|onto|inside)\s+(?:the|this|my)\s+(?:box|field|chat|bar|search)\b", re.I)  # typed text: a clause, a step after it, or a place
-# "write hello to Ana", "write to mom that ...", "write Ana a message": for a person, so it is no text to type here
-_TO_SOMEBODY = re.compile(r"^(?i:to|a|para)\s|\b(?i:to|for|a|para)\s+(?:(?i:my|mi)\s+)?(?:[^\W\d_a-z]\w+(?:\s+[^\W\d_a-z]\w+)?|(?i:mom|mum|dad|mam[aá]|pap[aá]|boss|jef[ea]|wife|husband|espos[oa]))\s*[.!]?$"
-                           r"|\b(?i:an?|un|una)\s+(?:\w+\s+)?(?i:message|e-?mail|reply|note|text|mensaje|correo|respuesta|nota)\b")
-_CANCEL = re.compile(r"(?:\b(?:scratch|strike)\s+that|\bborra\s+eso|(?:^|,)\s*(?:never\s+mind|forget\s+it|olv[ií]dalo))\W*$", re.I)  # "hello scratch that": he takes it back
-_MARK = re.compile(r"[,\s]*\b(?:no,?\s+wait|no,?\s+i\s+meant?|correction|scratch\s+that|no,?\s+digo|quise\s+decir|no,?\s+perd[oó]n)\b[,\s]*", re.I)  # a fix he says mid-dictation
-_WEAK = re.compile(r"\b(?:sorry|actually|oops|perd[oó]n|o\s+sea|wait)\b|\S\s+no\b", re.I)  # words that may mean a fix: only Claude can tell
-_KINDS = {  # words a one-word fix may swap: a weekday, a month, a number, a time (accents folded)
-    "day": re.compile(r"(?:mon|tues|wednes|thurs|fri|satur|sun)day|lunes|martes|miercoles|jueves|viernes|sabado|domingo"),
-    "month": re.compile(r"january|february|march|april|june|july|august|september|october|november|december|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre"),
-    "number": re.compile(r"\d+"),
-    "time": re.compile(r"\d{1,2}(?::\d\d)?(?:am|pm)|\d{1,2}:\d\d"),
-}
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
-_GO = re.compile(r"^(?:go|navigate)\s+to\s+(.+)$", re.I)
-# A web address he names: labels and a known ending; "dot" between words is ".". A browser by its spoken name.
-ENDINGS = "com|org|net|io|ai|co|dev|app|gov|edu|tv|me|info|pa|es|uk|mx|de|fr|br|ar|cl|pe"
-BROWSERS = {"chrome": "Google Chrome", "google chrome": "Google Chrome", "safari": "Safari", "firefox": "Firefox", "arc": "Arc",
-            "edge": "Microsoft Edge", "brave": "Brave Browser", "opera": "Opera"}
-_DOT = re.compile(rf"\s+dot\s+(?=(?:{ENDINGS})\b)", re.I)
-_SPOKEN_HOST = re.compile(  # "open chat gpt dot com": the words before "dot" are one name
-    rf"^((?:(?:go|navigate)\s+to\s+|open\s+|take\s+me\s+to\s+|visit\s+)?)(?!(?:the|a|an|my|this|go|navigate|open|take|visit)\b)([a-z0-9]+\s+[a-z0-9]+)(?=\s+dot\s+(?:{ENDINGS})\b)", re.I)
-_VISIT = re.compile(
-    rf"^(?:(?:go|navigate)\s+to\s+|open\s+|take\s+me\s+to\s+|visit\s+)?(?:https?://)?((?:[a-z0-9-]+\.)+(?:{ENDINGS})(?:/[\w.~+-]*)*)"
-    rf"(?:\s+(?:on|in|with|using)\s+(?:the\s+)?({'|'.join(BROWSERS)})(?:\s+browser)?)?$", re.I)
-# Everyday sites, by the name people say. One table: add a row, not a phrase.
-SITES = {
-    "gmail": "https://mail.google.com", "google": "https://www.google.com",
-    "google docs": "https://docs.google.com", "google drive": "https://drive.google.com",
-    "google sheets": "https://docs.google.com/spreadsheets", "google slides": "https://docs.google.com/presentation",
-    "google calendar": "https://calendar.google.com", "google maps": "https://maps.google.com",
-    "bloomberg": "https://www.bloomberg.com", "cnn": "https://www.cnn.com", "bbc": "https://www.bbc.com", "espn": "https://www.espn.com",
-    "reuters": "https://www.reuters.com", "npr": "https://www.npr.org", "new york times": "https://www.nytimes.com",
-    "washington post": "https://www.washingtonpost.com", "wall street journal": "https://www.wsj.com", "guardian": "https://www.theguardian.com",
-    "google translate": "https://translate.google.com", "youtube": "https://www.youtube.com",
-    "whatsapp web": "https://web.whatsapp.com", "slack web": "https://app.slack.com",
-    "facebook": "https://www.facebook.com", "instagram": "https://www.instagram.com",
-    "linkedin": "https://www.linkedin.com", "github": "https://github.com", "netflix": "https://www.netflix.com",
-    "amazon": "https://www.amazon.com", "wikipedia": "https://www.wikipedia.org", "reddit": "https://www.reddit.com",
-}
 # Words that mean nothing before or after a request: the one list instant, reflex and early share.
 FILLERS = ("ok", "okay", "so", "um", "uh", "hey", "now", "please", "freefall", "good", "great", "perfect", "nice", "can you", "could you", "would you", "i need you to", "i want you to", "oye", "pues", "puedes", "por favor")
 FILLER = "|".join(FILLERS)
 _LEADING = re.compile(rf"^(?:(?:{FILLER})[,\s]+)+", re.I)
-_SCROLL = re.compile(
-    r"^scroll\s*(?:(up|down)\s*)?(?:(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|(a\s+(?:(?:little|tiny)\s+)?bit|a\s+little|a\s+lot|more))?(?:\s+(?:higher|lower|further))?$",
-    re.I,
-)
-_SCROLL_ES = re.compile(r"^(baja|bajar|sube|subir)(?:\s+(?:la\s+pagina|(un\s+poquito|un\s+poco|poquito|poco)|(mucho|bastante)))?(?:\s+mas)?$")
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+|la\s+)?(?:(next|previous|prev|siguiente|anterior)\s+(?:tab|pestana)|(?:tab|pestana)\s+(siguiente|anterior))$", re.I)
 _LAST_TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(?:last\s+tab|ultima\s+pestana)$")
 _ZOOM = re.compile(r"^(?:zoom\s+(in|out)(?:\s+a\s+(?:little\s+)?bit|\s+a\s+little)?|(acerca(?:te|lo)?)|aleja(?:te|lo)?)$", re.I)
 _CLICK = re.compile(
     r"^(?:(double[\s-]?click|right[\s-]?click|click)(?:\s+(?:here|there|it|that))?"
     r"|(?:haz\s+)?(doble\s+)?cli(?:c|ck)(\s+derecho)?(?:\s+(?:aqui|ahi|alli|en\s+(?:eso|esto|aqui|ahi)))?)$", re.I)
-_WAY = r"(?:scroll\s+(up|down)\s+)?"
-_SMALL = r"(?:(?:a\s+)?(?:(?:little|tiny|wee)(?:\s+bit)?|bit))"
-_REPEAT = re.compile(
-    rf"^{_WAY}(?:(again|once\s+more|one\s+more\s+time|same\s+again|(?:the\s+)?same(?:\s+amount)?|scroll\s+more)"
-    rf"|((?:just\s+)?{_SMALL}\s+more|just\s+a\s+(?:little|bit)|un\s+po(?:co|quito)(?:\s+mas)?)"
-    rf"|(more|faster|m\u00e1s|mas)"
-    rf"|((?:just\s+)?{_SMALL}\s+less|less|slower|menos))$",
-    re.I,
-)
-_KEEP = re.compile(
-    r"^(?:keep\s+(?:on\s+)?(?:scrolling(?:\s+(up|down))?|going|doing\s+it)|sigue\s+(bajando|subiendo))"
-    r"(?:\s+(?P<slow>slowly|despacio))?(?:\s+the\s+same(?:\s+amount)?)?(?:\s+until\s+i\s+(?:stop|say\s+stop))?$",
-    re.I,
-)
-_SIGN = {"down": 1, "bajando": 1, "up": -1, "subiendo": -1}
 _SELECTS = {"select": "select {}", "selectlast": "select last {}", "readback": "readback"}  # the Mac picks the text in his field (`last`: the piece at its end) or reads it aloud
-_SCALES = (1.0, 0.5, 1.5, 0.5)  # the _REPEAT groups after the direction: the same, a little more, more, less
 
 
 class InstantError(ValueError):
@@ -159,26 +94,6 @@ def _clean(text: str) -> str:
     return without_fillers(text.strip().replace("’", "'").rstrip(" .!")).rstrip(" .!,").strip()
 
 
-def _quoted(s: str) -> str | None:
-    s = s.strip()
-    if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'“":
-        return s[1:-1]
-    if len(s) >= 2 and s[0] == "“" and s[-1] == "”":
-        return s[1:-1]
-    return None
-
-
-def _visit(s: str) -> Intent | None:
-    """"go to bloomberg dot com on chrome": the address, after the browser when one is named."""
-    if (m := _GO.match(s)) and m[1].strip().lower() in SITES:
-        return Intent("open", text=SITES[m[1].strip().lower()])
-    if not (site := _VISIT.match(_DOT.sub(".", _SPOKEN_HOST.sub(lambda m: m[1] + m[2].replace(" ", ""), s)))):
-        return None
-    host, _, path = site[1].partition("/")
-    url = f"https://{host.lower()}" + (f"/{path}" if path else "")
-    return Intent("open", text=BROWSERS[site[2].lower()], then=url) if site[2] else Intent("open", text=url)
-
-
 @dataclass(frozen=True)
 class _Said:
     """What he said, cleaned, and what is known when he said it."""
@@ -194,57 +109,6 @@ class _Said:
     listed: frozenset = frozenset()  # words of the controls listed on screen: a page's own Play button wins over the media key
 
 
-def _repair(body: str) -> str | None:
-    """What he meant after one fix he said mid-dictation ("see you Friday no wait Saturday" -> "see you Saturday"); None: only Claude can tell."""
-    marks = list(_MARK.finditer(body))
-    if len(marks) > 1:
-        return None
-    if not marks:
-        return None if _WEAK.search(body) else body
-    m = marks[0]
-    before, after = body[: m.start()], body[m.end() :]
-    if _WEAK.search(before + " " + after):
-        return None
-    b, a = before.split(), after.split()
-    if not b:  # nothing to fix: typed as said
-        return body
-    if not a or _NOT_TEXT.match(after.lstrip()):  # "no I meant it" is emphasis, not a fix
-        return None
-    if (i := next((k for k in range(len(b) - 1, -1, -1) if _key(b[k]) == _key(a[0])), None)) is not None:
-        return " ".join(b[:i] + a)  # his fix starts again from the last time he said its first word
-    if len(a) == 1 and (kind := _kind(a[0])) and kind == _kind(b[-1]):
-        return " ".join(b[:-1] + a)  # a one-word fix replaces the last word, only a day for a day, a number for a number
-    return None
-
-
-def _key(word: str) -> str:
-    return fold(word).lower().strip(".,;:!?\"'")
-
-
-def _kind(word: str) -> str | None:
-    w = _key(word)
-    return next((k for k, r in _KINDS.items() if r.fullmatch(w)), None)
-
-
-def _typed(rest: str) -> Intent | None:
-    q = _quoted(rest)
-    if q is not None:
-        body = q
-    else:
-        # Unquoted: literal text only when it does not read like a task
-        # ("type a reply to Anna" goes to the model; quote it to type it).
-        body = _HESITATION.sub("", rest)
-        if _CANCEL.search(body):
-            return Intent("type", text="")
-        body = _repair(body)
-        if body is None or not body or _ARTICLE.match(body) or _NOT_TEXT.match(body) or _TYPED_TASKY.search(body) or _TO_SOMEBODY.search(body) or _LINE_BREAK.search(body) or _NOISE.search(body):
-            return None
-        body = _SPOKEN_MARK.sub(lambda m: _MARKS[m[1].lower()], body)
-    if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
-        return None
-    return Intent("type", text=body)
-
-
 def _quick(a: _Said) -> Intent | None:
     keys = quick.row(a.low, a.app, a.menu, a.listed)
     return Intent("press", keys=keys) if keys else None
@@ -258,7 +122,8 @@ def _search(a: _Said) -> Intent | None:
 
 
 def _visit_said(a: _Said) -> Intent | None:
-    return _visit(a.s)
+    found = sites.visit(a.s)
+    return Intent("open", text=found[0], then=found[1]) if found else None
 
 
 def _app_name(rest: str) -> tuple[str, bool] | None:
@@ -291,30 +156,6 @@ def _open(a: _Said) -> Intent | None:
         return Intent("open", text=SITES[name.lower()])
     target = name if apps.opens(name) else apps.resolve(name, loose=True)
     return Intent("open", text=target) if target else None
-
-
-def _scroll_es(a: _Said) -> Intent | None:
-    m = _SCROLL_ES.match(a.low)
-    if not m:
-        return None
-    sign = 1 if m[1].startswith("baj") else -1
-    return Intent("scroll", dy=sign * (1 if m[2] else 8 if m[3] else DEFAULT_NOTCHES) * NOTCH_PX)
-
-
-def _scroll(a: _Said) -> Intent | None:
-    m = _SCROLL.match(a.low)
-    if not m or not (m[1] or m[3]):  # "scroll a little" goes down; "scroll 5" has no way to go
-        return None
-    sign = -1 if m.group(1) == "up" else 1
-    notches = DEFAULT_NOTCHES
-    if m.group(2):
-        notches = int(m.group(2))
-        if not 1 <= notches <= MAX_NOTCHES:
-            return None
-    elif m.group(3):
-        word = m.group(3)
-        notches = 8 if "lot" in word else DEFAULT_NOTCHES if word == "more" else 1
-    return Intent("scroll", dy=sign * notches * NOTCH_PX)
 
 
 def _tab(a: _Said) -> Intent | None:
@@ -356,8 +197,20 @@ def _click(a: _Said) -> Intent | None:
     return Intent("click", button="right") if word == "rightclick" else Intent("click")
 
 
+def _scrolled(step: scroll_said.Step | None) -> Intent | None:
+    return Intent(step[0], dx=step[1], dy=step[2], scale=step[3]) if step else None
+
+
+def _scroll_es(a: _Said) -> Intent | None:
+    return _scrolled(scroll_said.scroll_es(a.low))
+
+
+def _scroll(a: _Said) -> Intent | None:
+    return _scrolled(scroll_said.scroll(a.low))
+
+
 def _repeat(a: _Said) -> Intent | None:
-    return _again(a.low, a.last_scroll, a.now)
+    return _scrolled(scroll_said.again(a.low, a.last_scroll, a.now))
 
 
 def _edit(a: _Said) -> Intent | None:
@@ -376,7 +229,8 @@ def _one(s: str, last_scroll, now, app, menu, listed=frozenset()) -> Intent | No
     verb, _, rest = s.partition(" ")
     verb, rest = verb.lower().rstrip(",."), rest.strip()
     if verb in ("type", "write") and rest:
-        return _typed(rest)
+        body = typed.text(rest)
+        return None if body is None else Intent("type", text=body)
     s = s.strip("\u00bf\u00a1 ").rstrip(" ?,.!")
     a = _Said(s, fold(s).lower(), verb, rest.rstrip(" ?,.!"), last_scroll, now, app, menu, listed)
     return next((i for f in _ONE if (i := f(a))), None)
@@ -422,30 +276,7 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
 
 def keeps(text: str) -> bool:
     """"keep scrolling", "keep going", "sigue bajando": the same scroll, over and over."""
-    return _KEEP.match(_clean(text)) is not None
-
-
-def _again(low: str, last_scroll, now) -> Intent | None:
-    """The scroll words that need the last scroll: again, more, less, keep scrolling. Within 15 s of it, but "keep scrolling down" needs none."""
-    last = last_scroll[1:] if last_scroll and now is not None and 0 <= now - last_scroll[0] <= REPEAT_WINDOW_S and any(last_scroll[1:]) else None
-    if m := _KEEP.match(low):
-        sign = _SIGN.get((m[1] or m[2] or "").lower())
-        slow = 0.5 if m["slow"] else 1.0  # slowly: half the step
-        if sign:
-            return Intent("repeat", dy=sign * (abs(last[1]) if last and last[1] else NOTCH_PX), scale=slow)
-        return Intent("repeat", dx=last[0], dy=last[1], scale=slow) if last else None
-    if last and (s := steer.steer(low, last, NOTCH_PX)):
-        return Intent("repeat", dx=s[0], dy=s[1], scale=s[2])
-    m = _REPEAT.match(low)
-    if m and m[1] and m[3] and not last:  # "scroll down a little more" with no scroll before it: a small one
-        return Intent("scroll", dy=_SIGN[m[1].lower()] * NOTCH_PX)
-    if not (m and last):
-        return None
-    dx, dy = last
-    if sign := _SIGN.get((m[1] or "").lower()):
-        dx, dy = 0, sign * abs(dy or dx)
-    scale = min(1.0, NOTCH_PX / max(abs(dx), abs(dy))) if m[3] else next(k for g, k in zip(m.groups()[1:], _SCALES) if g)  # "a little more": the same small step, one notch at most
-    return Intent("repeat", dx=dx, dy=dy, scale=scale)
+    return scroll_said.keeps(_clean(text))
 
 
 def _scaled(v: int, k: float) -> int:

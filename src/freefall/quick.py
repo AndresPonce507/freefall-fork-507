@@ -7,6 +7,7 @@ Volume, mute, play, pause, a screenshot and the desktop are the system's, not an
 """
 from __future__ import annotations
 
+import functools
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -30,10 +31,12 @@ class Row:
     menu: tuple[str, ...]  # the app's own menu item for it, by name
     where: frozenset | None
     gives_way: frozenset = frozenset()  # he said one of these words and a listed control has one: the page's own button wins
+    unless: frozenset = frozenset()  # the front app's name holds one of these words: the keys mean something else there
 
 
-def _row(phrase: str, keys: str, menu: tuple[str, ...], where, gives_way: frozenset = frozenset()) -> Row:
-    return Row(re.compile(phrase), tuple(keys.split("+")), menu, where, gives_way)
+def _row(phrase: str, keys: str, menu: tuple[str, ...], where, gives_way: frozenset = frozenset(), unless: frozenset = frozenset()) -> Row:
+    """`keys` "" is a row with no keys of its own: it answers only through the app's menu item."""
+    return Row(re.compile(phrase), tuple(keys.split("+")) if keys else (), menu, where, gives_way, unless)
 
 
 _THE = r"(?:(?:the|this|that|my|current|la|esta|esa|actual) )?"
@@ -109,13 +112,20 @@ def names(table) -> frozenset[str]:
     return frozenset(w for el in (table.elements.values() if table else ()) if el.get("role") in ACTIONABLE for w in words_of(element_name(el)))
 
 
+@functools.cache
+def _rows() -> tuple[Row, ...]:
+    from . import rows  # the row modules import this one
+
+    return ROWS + rows.ALL
+
+
 def _found(low: str) -> Row | None:
-    return next((r for r in ROWS if r.phrase.fullmatch(low)), None)
+    return next((r for r in _rows() if r.phrase.fullmatch(low)), None)
 
 
 def _gives_way(found: Row, low: str, app: str | None, listed: frozenset) -> bool:
     """A word he said names a control listed on this screen (the page's own button wins), or he mutes in a call (that is his microphone)."""
-    if found.keys[0] in ("muteon", "muteoff") and words_of(app) & CALLS:
+    if found.keys[:1] in (("muteon",), ("muteoff",)) and words_of(app) & CALLS:
         return True
     return bool(found.gives_way & words_of(low) and found.gives_way & listed)
 
@@ -135,10 +145,11 @@ def row(low: str, app: str | None, menu: Sequence[dict] = (), listed: frozenset 
     found = _found(low)
     if found is None or _gives_way(found, low, app, listed):
         return None
-    if found.where is not None and not words_of(app) & found.where:
+    here = words_of(app)
+    if (found.where is not None and not here & found.where) or found.unless & here:
         return None
     own = _menu_keys(menu, found.menu)
-    return found.keys if own is None else own or None
+    return (found.keys or None) if own is None else own or None
 
 
 # ------------------------------------------------------------------ Spanish: the verb a request begins with, in English

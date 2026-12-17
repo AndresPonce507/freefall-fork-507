@@ -99,6 +99,10 @@ SAFE_COMBOS = [
     {"cmd", "space"}, {"cmd", "tab"}, {"cmd", "shift", "t"}, {"cmd", "r"}, {"cmd", "["}, {"cmd", "]"},
     {"cmd", "="}, {"cmd", "+"}, {"cmd", "-"}, {"shift", "tab"}, {"cmd", "shift", "tab"}, {"control", "tab"},
     {"control", "shift", "tab"}, {"control", "up"}, {"cmd", "shift", "3"}, {"cmd", "shift", "4"}, {"cmd", "shift", "5"},
+    # Word and line moves (and selects), Mission Control, lock, screenshots to the clipboard, hide and minimize: no delete, no cmd+up/down (Finder opens it).
+    *({*mods, key} for mods in ({"option"}, {"shift", "option"}, {"cmd"}, {"shift", "cmd"}) for key in ("left", "right")),
+    {"control", "down"}, {"control", "left"}, {"control", "right"}, {"control", "cmd", "shift", "3"}, {"control", "cmd", "shift", "4"},
+    {"control", "cmd", "q"}, {"control", "cmd", "space"}, {"cmd", "option", "h"}, {"cmd", "m"}, {"cmd", "h"},
 ]
 WINDOWS_SAFE_COMBOS = [
     {"control", key} for key in ("l", "t", "f", "c", "a", "z", "r", "tab", "=", "+", "-")

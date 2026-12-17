@@ -135,7 +135,7 @@ extension ScrollTests {
         let (e, poster) = rig(c)
         let out = e.execute(down, mapping: mapping)
         #expect(out.ok && out.observed["moved"] == "yes" && out.via == "hid-events" && c.steps == 0 && sent(poster).count == 5)
-        #expect(judged(out).hasSuffix("moved, 400 ms") && judged(out).hasPrefix("in view 50 before, 50 after"))
+        #expect(judged(out).hasSuffix("moved, 330 ms") && judged(out).hasPrefix("in view 50 before, 50 after"))
         // A chart as tall as the page, shifted, is enough on its own beside 8 fixed links; still, the same page is a failure.
         let t = Chrome()
         t.chart = true
@@ -154,7 +154,7 @@ extension ScrollTests {
         let c = Chrome()
         let (e, _) = rig(c)
         let out = e.execute(down, mapping: mapping)
-        #expect(out.ok && c.sleeps == 1 && judged(out).hasSuffix("100 ms"))
+        #expect(out.ok && c.sleeps == 1 && judged(out).hasSuffix("30 ms"))
     }
 
     @MainActor @Test func a_scroll_is_never_refused_for_a_changed_screen_but_a_click_there_is() async {
