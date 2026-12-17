@@ -64,6 +64,7 @@ def test_scratch_that_deletes_only_the_last_piece_and_only_right_after_it(monkey
         async with running_brain() as mac:
             await say(mac, "u1", "type see you Thursday", final=True)
             await wait_until(lambda: 'type "see you Thursday"' in mac.lines(), what="the piece typed")
+            await mac.wait_for("task.updated", since=0, where=lambda d: d.get("state") == "done", what="the typing to end")
             start = mac.mark()
             await say(mac, "u2", "scratch that", final=True)
             await wait_until(lambda: len(mac.lines(start)) == 2, what="the select and the delete")
@@ -92,6 +93,7 @@ def test_i_meant_saturday_retypes_the_piece(monkeypatch):
         async with running_brain() as mac:
             await say(mac, "u1", "type meet me Tuesday", final=True)
             await wait_until(lambda: 'type "meet me Tuesday"' in mac.lines(), what="the piece typed")
+            await mac.wait_for("task.updated", since=0, where=lambda d: d.get("state") == "done", what="the typing to end")
             start = mac.mark()
             await say(mac, "u2", "no I meant Saturday", final=True)
             await wait_until(lambda: len(mac.lines(start)) == 2, what="the select and the new piece")

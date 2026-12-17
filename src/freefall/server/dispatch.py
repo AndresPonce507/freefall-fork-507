@@ -317,19 +317,20 @@ class WireSink(Executor):
             # The client resolves #N in this table and re-reads the element.
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
         await s.label("Working", step_detail(cmd))
-        s.posting = cmd.raw
+        s.posting, before = cmd.raw, s.last_scroll
+        if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py), also when he says them while it still moves
+            s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
         try:
             reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         finally:
             s.posting = None
         if not reply or reply.get("ok") is not True:
+            s.last_scroll = before
             return ExecResult(
                 cmd, error=(reply or {}).get("error") or "no acknowledgement"
             )
         if cmd.verb in MUTATING:
             s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
-        if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
-            s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
         seen = reply.get("observed") or {}
         self.observed = looked(cmd, seen)
         answer = seen.get("reply") if cmd.verb in ("file_find", "scroll") else None

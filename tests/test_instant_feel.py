@@ -35,7 +35,10 @@ def test_scroll_down_runs_from_a_partial_before_the_sentence_is_final(monkeypatc
             line = (await mac.wait_for("computer.commands", since=start, what=what)).data["cmds"][0]["line"]
             assert line.split()[0] == "scroll", f'"scroll down" as a partial ran {line!r}, not a scroll'
             await mac.speech("scroll down", final=True)
-            await asyncio.sleep(0.3)
+            for _ in range(60):  # up to 3 s on a busy Mac
+                if sum(int(x.split()[-1]) for x in mac.lines(start)) >= 960:
+                    break
+                await asyncio.sleep(0.05)
             ways = [int(x.split()[-1]) for x in mac.lines(start)]
             assert sum(ways) == 960, f"the whole way is one scroll, a notch from the partial and the rest after: {ways}"
 
